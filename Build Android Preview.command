@@ -45,5 +45,5 @@ fi
 cp -p "$key_backup" android/app/debug.keystore
 cd android
 ./gradlew :app:assembleRelease -PndkVersion=28.2.13676358   -PreactNativeArchitectures=arm64-v8a -Pkotlin.compiler.execution.strategy=in-process   --no-daemon --max-workers=2
-cp app/build/outputs/apk/release/app-release.apk "$project/../Dhan-Folio-Android-UPI-Handoff-Preview.apk"
-print "Created Dhan-Folio-Android-UPI-Handoff-Preview.apk beside the project folder."
+cp app/build/outputs/apk/release/app-release.apk "$project/../Dhan-Folio-Android-QR-Preview.apk"
+print "Created Dhan-Folio-Android-QR-Preview.apk beside the project folder."

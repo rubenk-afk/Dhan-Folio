@@ -15,7 +15,15 @@
       "expo-local-authentication",
       "expo-notifications",
       "./plugins/withLocalPreview",
-      "expo-system-ui"
+      "expo-system-ui",
+      [
+        "expo-camera",
+        {
+          "cameraPermission": "Allow Dhan Folio to scan a UPI payment QR code",
+          "recordAudioAndroid": false,
+          "barcodeScannerEnabled": true
+        }
+      ]
     ],
     "web": {
       "bundler": "metro"

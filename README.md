@@ -1,6 +1,8 @@
 # Dhan Folio · Lesson 11
 
-The Android Pay tab now has a guarded external UPI handoff. [Follow the cancel-only payment walkthrough](learning/12-upi-handoff.md).
+[See what is complete and what remains](learning/completion-matrix.md).
+
+The Android Pay tab now has a guarded QR scanner and external UPI handoff. [Follow the cancel-only payment walkthrough](learning/12-upi-handoff.md).
 
 Light, Dark and System appearance are now available in Profile → Settings. [Follow the appearance walkthrough](learning/appearance.md).
 

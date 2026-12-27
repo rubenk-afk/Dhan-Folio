@@ -1,6 +1,6 @@
 # Android preview build
 
-The current UPI handoff APK is **Dhan-Folio-Android-UPI-Handoff-Preview.apk**, beside the project folder. The preceding appearance APK is also retained. The earlier **Dhan-Folio-Android-Preview.apk** is retained as the known-good build. It includes the app's JavaScript, the native UPI module and the notification library. Metro is unnecessary for this build. It connects to the local Spring backend at http://127.0.0.1:8092 through USB forwarding.
+The current QR scanner APK is **Dhan-Folio-Android-QR-Preview.apk**, beside the project folder. The preceding appearance APK is also retained. The earlier **Dhan-Folio-Android-Preview.apk** is retained as the known-good build. It includes the app's JavaScript, the native UPI module and the notification library. Metro is unnecessary for this build. It connects to the local Spring backend at http://127.0.0.1:8092 through USB forwarding.
 
 1. Start **Start Lesson 11.command** on the Mac.
 2. Connect the OnePlus 11R over USB. Enable USB debugging on the phone and approve its debugging prompt.
