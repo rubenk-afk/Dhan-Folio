@@ -1,0 +1,51 @@
+import React,{useEffect,useState} from 'react';
+import {View, Platform, Share} from 'react-native';
+import {Text,useTheme} from './ui';
+import {Button,s,spread,} from './ui';
+import {request} from './api';
+import {monthNow} from './month';
+
+import {summary,period,reportText} from './reportText';
+
+export default function MonthlyReport({token,currency,hidden,run,busy,close,backLabel='Back to dashboard'}){
+  const {s,ink,muted,cream,green,serif,row,spread,palette,onCard,mode:appearanceMode}=useTheme();
+  const [selected,setSelected]=useState(monthNow);
+  const [report,setReport]=useState(null);
+  async function load(next){
+    const data=await request('analytics/report?year='+Math.floor(next/12)+'&month='+(next%12+1),token);
+    setReport(data);setSelected(next);
+  }
+  useEffect(()=>{run(()=>load(selected));},[]);
+  async function exportReport(){
+    if(hidden || !report) return;
+    const message=reportText(report,currency);
+    if(Platform.OS!=='web'){await Share.share({message});return;}
+    const url=URL.createObjectURL(new Blob([message],{type:'text/plain;charset=utf-8'}));
+    const a=document.createElement('a');a.href=url;a.download='Dhan-Folio-'+period(report.year,report.month)+'.txt';
+    document.body.appendChild(a);a.click();a.remove();setTimeout(()=>URL.revokeObjectURL(url),1000);
+  }
+  const money=value=>hidden?'••••':currency+' '+value;
+  const action=(label,go,disabled=false)=><Button label={label} style={s.link} disabled={busy||disabled} onPress={go}><Text style={s.linkText}>{label}</Text></Button>;
+  return <View>{action(backLabel,close)}
+    <Text style={s.heading}>Monthly report</Text>
+    <View style={spread}>{action('Previous month',()=>run(()=>load(selected-1)),selected<=24000)}
+      <Text style={s.title}>{period(Math.floor(selected/12),selected%12+1)}</Text>
+      {action('Next month',()=>run(()=>load(selected+1)),selected>=2100*12+11)}</View>
+    {action(report?'Refresh report':'Load report',()=>run(()=>load(selected)))}
+    {report && <>
+      <Text style={s.section}>Cash flow</Text>
+      {summary.map(([label,key])=><View key={key} style={[s.item,spread]}><Text style={s.title}>{label}</Text><Text>{money(report[key])}</Text></View>)}
+      <Text style={s.field}>Savings rate · {hidden?'••••':report.savingsRate===null?'Unavailable (no income)':report.savingsRate+'%'}</Text>
+      {[['Net spending by category',report.categories],['Net spending by merchant',report.merchants]].map(([title,rows])=><View key={title}>
+        <Text style={s.section}>{title}</Text>
+        {!rows.length && <Text style={s.muted}>No expenses or refunds this month.</Text>}
+        {rows.map((r,i)=><View key={i} style={[s.item,spread]}><Text style={[s.title,{flex:1}]}>{r.name}</Text><Text>{money(r.amount)}</Text></View>)}
+      </View>)}
+      <Text style={s.section}>Monthly trend</Text>
+      {report.trend.map(t=><View key={period(t.year,t.month)} style={s.item}><Text style={s.title}>{period(t.year,t.month)}</Text>
+        <Text>Income {money(t.income)} · Net spending {money(t.netSpending)}</Text></View>)}
+      {hidden?<Text style={s.muted}>Show amounts on the dashboard to export this report.</Text>:
+        action(Platform.OS==='web'?'Download report':'Share report',()=>run(exportReport))}
+    </>}
+  </View>;
+}

@@ -1,0 +1,25 @@
+{
+  "expo": {
+    "name": "Dhan Folio",
+    "slug": "dhan-folio",
+    "version": "0.1.0",
+    "orientation": "portrait",
+    "android": {
+      "package": "dev.dhanfolio.lesson",
+      "allowBackup": false
+    },
+    "plugins": [
+      "expo-sqlite",
+      "expo-font",
+      "expo-secure-store",
+      "expo-local-authentication",
+      "expo-notifications",
+      "./plugins/withLocalPreview",
+      "expo-system-ui"
+    ],
+    "web": {
+      "bundler": "metro"
+    },
+    "userInterfaceStyle": "automatic"
+  }
+}

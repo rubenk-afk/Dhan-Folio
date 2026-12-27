@@ -1,0 +1,101 @@
+import React,{useState,useEffect} from 'react';
+import {View, Switch} from 'react-native';
+import {Text,TextInput,useTheme} from './ui';
+import {randomUUID} from 'expo-crypto';
+import {Button,s,row,} from './ui';
+import {decimal} from './money';
+import {request} from './api';
+import * as reminders from './reminders';
+
+const today=()=>{
+  const parts=new Intl.DateTimeFormat('en-CA',{timeZone:'Asia/Kolkata',year:'numeric',month:'2-digit',day:'2-digit'}).formatToParts(new Date());
+  const part=name=>parts.find(p=>p.type===name).value;
+  return part('year')+'-'+part('month')+'-'+part('day');
+};
+export default function RecurringPlans({token,currency,hidden,run,busy,close,owner,onUpdate}) {
+  const {s,ink,muted,cream,green,serif,row,spread,palette,onCard,mode:appearanceMode}=useTheme();
+  const [plans,setPlans]=useState(null),[draft,setDraft]=useState(null);
+  const [accounts,setAccounts]=useState([]),[categories,setCategories]=useState([]);
+  const [history,setHistory]=useState(null),[notice,setNotice]=useState('');
+  const call=(path,data,method)=>request(path,token,data,method);
+  const action=(label,go)=><Button label={label} style={s.link} disabled={busy} onPress={go}><Text style={s.linkText}>{label}</Text></Button>;
+  const edit=patch=>setDraft({...draft,...patch});
+  async function load() {
+    const list=await call('recurring');setPlans(list);onUpdate(list);
+    await reminders.refresh(owner,list);
+  }
+  useEffect(()=>{run(load);},[]);
+  async function begin() {
+    const [a,c]=await Promise.all([call('accounts'),call('categories')]);
+    setAccounts(a);setCategories(c);setHistory(null);
+    setDraft({clientRequestId:randomUUID(),title:'',amount:'',type:'EXPENSE',sourceAccountId:a[0]?.id,
+      destinationAccountId:null,categoryId:null,firstDate:today(),frequency:'MONTHLY',reminderDays:0,autoPost:false});
+  }
+  async function save() {
+    const amount=decimal(draft.amount);
+    if(!draft.title.trim() || !amount || !/^\d{4}-\d{2}-\d{2}$/.test(draft.firstDate))
+      throw Error('Enter a name, positive amount and date as YYYY-MM-DD.');
+    await call('recurring',{...draft,title:draft.title.trim(),amount});
+    setDraft(null);await load();
+  }
+  function field(label,value,change,numeric=false) {
+    return <><Text style={s.field}>{label}</Text><TextInput style={s.input} accessibilityLabel={label}
+      value={value} onChangeText={change} editable={!busy} maxLength={numeric?20:100}
+      keyboardType={numeric?'decimal-pad':'default'}/></>;
+  }
+  async function occur(plan,choice) {
+    await call('recurring/'+plan.id+'/occurrences',{date:plan.nextDate,action:choice});
+    await load();
+  }
+  return <View>{action('Back to Insights',close)}<Text style={s.heading}>Recurring transactions</Text>
+    {!!notice && <Text style={s.muted}>{notice}</Text>}
+    {draft ? <>
+      {field('Name',draft.title,title=>edit({title}))}
+      {field('Amount · '+currency,draft.amount,amount=>edit({amount}),true)}
+      <Text style={s.field}>Transaction type</Text>
+      {['EXPENSE','INCOME','TRANSFER'].map(type=><View key={type}>{action((type===draft.type?'✓ ':'')+type,()=>edit({
+        type,categoryId:null,sourceAccountId:type==='INCOME'?null:accounts[0]?.id,
+        destinationAccountId:type==='EXPENSE'?null:accounts[type==='TRANSFER'?1:0]?.id
+      }))}</View>)}
+      {draft.type!=='INCOME' && <><Text style={s.field}>From account</Text>{accounts.map(a=><View key={a.id}>{action((a.id===draft.sourceAccountId?'✓ ':'')+a.name,()=>edit({sourceAccountId:a.id}))}</View>)}</>}
+      {draft.type!=='EXPENSE' && <><Text style={s.field}>To account</Text>{accounts.map(a=><View key={a.id}>{action((a.id===draft.destinationAccountId?'✓ ':'')+a.name,()=>edit({destinationAccountId:a.id}))}</View>)}</>}
+      {draft.type!=='TRANSFER' && <><Text style={s.field}>Category</Text>
+        {action(draft.categoryId===null?'✓ Uncategorized':'Uncategorized',()=>edit({categoryId:null}))}
+        {categories.filter(c=>c.type===draft.type).map(c=><View key={c.id}>{action((c.id===draft.categoryId?'✓ ':'')+c.name,()=>edit({categoryId:c.id}))}</View>)}</>}
+      {field('First due date · YYYY-MM-DD',draft.firstDate,firstDate=>edit({firstDate}))}
+      <Text style={s.field}>Repeat</Text>{['DAILY','WEEKLY','MONTHLY','YEARLY'].map(frequency=><View key={frequency}>
+        {action((frequency===draft.frequency?'✓ ':'')+frequency,()=>edit({frequency}))}</View>)}
+      <Text style={s.field}>Remind me</Text>{[0,1,3,7].map(days=><View key={days}>{action((draft.reminderDays===days?'✓ ':'')+
+        (days===0?'On the due date':days+' days before'),()=>edit({reminderDays:days}))}</View>)}
+      <View style={row}><Text style={[s.field,{flex:1}]}>Automatically record due entries</Text>
+        <Switch accessibilityLabel="Automatically record due entries" value={draft.autoPost} onValueChange={autoPost=>edit({autoPost})}/></View>
+      <Text style={s.muted}>With automatic recording enabled, the server adds the entry to your ledger when due. Review mode waits for you to record or skip it.</Text>
+      {action('Save recurring plan',()=>run(save))}{action('Cancel',()=>setDraft(null))}
+    </> : <>
+      {action('New recurring transaction',()=>run(begin))}
+      {action('Refresh plans',()=>run(load))}
+      {reminders.nativeReminders && <>
+        {action('Enable device reminders',()=>run(async()=>{await reminders.enable(owner,plans || []);setNotice('Device reminders enabled for upcoming entries.');}))}
+        {action('Disable device reminders',()=>run(async()=>{await reminders.stop();setNotice('Device reminders disabled.');}))}
+      </>}
+      {plans?.length===0 && <Text style={s.muted}>Create a schedule for rent, subscriptions, income or a regular transfer.</Text>}
+      {plans?.map(plan=><View key={plan.id} style={s.item}>
+        <Text style={s.title}>{plan.title} · {hidden?'••••':currency+' '+plan.amount}</Text>
+        <Text style={s.muted}>{plan.type} · {plan.frequency} · Due {plan.nextDate} · {plan.paused?'Paused':plan.autoPost?'Automatic recording':'Review each occurrence'}</Text>
+        {plan.reminderDue && <Text style={s.warning}>{plan.due?'Due now':'Upcoming reminder'}</Text>}
+        {!!plan.lastError && <Text style={s.warning}>{plan.lastError}</Text>}
+        {!plan.paused && plan.due && <>
+          {action('Record '+plan.title,()=>run(()=>occur(plan,'RECORD')))}
+          {action('Skip this occurrence',()=>run(()=>occur(plan,'SKIP')))}
+        </>}
+        {action(plan.paused?'Resume '+plan.title:'Pause '+plan.title,()=>run(async()=>{
+          await call('recurring/'+plan.id,{paused:!plan.paused},'PATCH');await load();
+        }))}
+        {action('Show history for '+plan.title,()=>run(async()=>setHistory({title:plan.title,rows:await call('recurring/'+plan.id+'/history')})))}
+      </View>)}
+      {history && <><Text style={s.section}>{history.title} history</Text>
+        {!history.rows.length && <Text style={s.muted}>No occurrences processed.</Text>}
+        {history.rows.map(h=><Text key={h.date} style={s.muted}>{h.date} · {h.action}{h.transactionId?' · Entry #'+h.transactionId:''}</Text>)}</>}
+    </>}
+  </View>;
+}

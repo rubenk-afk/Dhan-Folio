@@ -1,0 +1,411 @@
+
+package com.pennypilot.service;
+
+import com.pennypilot.dto.MonthlySummaryResponse;
+import com.pennypilot.dto.CategoryExpenseResponse;
+import com.pennypilot.dto.MonthlyTrendResponse;
+import com.pennypilot.dto.SpendingTotal;
+import com.pennypilot.repository.SharedExpenseRepository;
+
+import com.pennypilot.entity.TransactionType;
+
+import com.pennypilot.repository.TransactionRepository;
+import com.pennypilot.repository.RefundRepository;
+
+import org.springframework.http.HttpStatus;
+import org.springframework.stereotype.Service;
+import org.springframework.transaction.annotation.Transactional;
+import org.springframework.web.server.ResponseStatusException;
+
+import java.math.BigDecimal;
+import java.time.Instant;
+import java.time.LocalDate;
+import java.time.temporal.ChronoUnit;
+import java.time.YearMonth;
+import java.time.ZoneId;
+import java.util.ArrayList;
+import java.util.List;
+import java.util.HashMap;
+import java.util.Map;
+import java.util.Comparator;
+
+@Service
+public class AnalyticsService {
+
+    private final TransactionRepository transactionRepository;
+    private final RefundRepository refundRepository;
+    private final SharedExpenseRepository sharedExpenses;
+
+    private static final ZoneId ZONE =
+            ZoneId.of("Asia/Kolkata");
+
+    public AnalyticsService(
+            TransactionRepository transactionRepository,
+            RefundRepository refundRepository, SharedExpenseRepository sharedExpenses) {
+
+        this.transactionRepository = transactionRepository;
+        this.refundRepository = refundRepository;
+        this.sharedExpenses = sharedExpenses;
+    }
+
+    // ==========================================
+    // 1. MONTHLY FINANCIAL SUMMARY
+    // ==========================================
+
+    @Transactional(readOnly = true)
+    public MonthlySummaryResponse getMonthlySummary(
+            Long userId,
+            int year,
+            int month) {
+
+        validateMonth(year, month);
+
+        YearMonth selectedMonth = YearMonth.of(year, month);
+
+        Instant start = getMonthStart(selectedMonth);
+        Instant end = getMonthStart(selectedMonth.plusMonths(1));
+        return summarize(userId, year, month, start, end);
+    }
+
+    private MonthlySummaryResponse summarize(Long userId, int year, int month, Instant start, Instant end) {
+        // Calculate income
+        BigDecimal income =
+                transactionRepository.sumByUserAndTypeAndDateRange(
+                        userId,
+                        TransactionType.INCOME,
+                        start,
+                        end
+                );
+
+        // Calculate gross expenses
+        BigDecimal expenses =
+                transactionRepository.sumByUserAndTypeAndDateRange(
+                        userId,
+                        TransactionType.EXPENSE,
+                        start,
+                        end
+                );
+
+        // Calculate refunds received this month
+        BigDecimal refunds =
+                refundRepository.sumRefundsByUserAndDateRange(
+                        userId,
+                        start,
+                        end
+                );
+
+        // Handle null results
+        income = zeroIfNull(income);
+        expenses = zeroIfNull(expenses);
+        refunds = zeroIfNull(refunds);
+
+        // Calculate net expenses
+        BigDecimal netExpenses =
+                expenses.subtract(refunds);
+
+        // Net cash flow after expenses and refunds
+        BigDecimal netSavings =
+                income.subtract(netExpenses);
+
+        return new MonthlySummaryResponse(
+                year,
+                month,
+                income,
+                expenses,
+                refunds,
+                netExpenses,
+                netSavings
+        );
+    }
+
+    // ==========================================
+    // 2. CATEGORY-WISE EXPENSE ANALYTICS
+    // ==========================================
+
+
+    @Transactional(readOnly = true)
+    public List<CategoryExpenseResponse> getCategoryExpenses(
+            Long userId,
+            int year,
+            int month) {
+
+        validateMonth(year, month);
+
+        YearMonth selectedMonth = YearMonth.of(year, month);
+
+        Instant start = getMonthStart(selectedMonth);
+        Instant end = getMonthStart(selectedMonth.plusMonths(1));
+        return categories(userId, start, end);
+    }
+
+    private List<CategoryExpenseResponse> categories(Long userId, Instant start, Instant end) {
+        // STEP 1: Get gross expenses by category
+        List<CategoryExpenseResponse> expenses =
+                transactionRepository.getCategoryExpenseBreakdown(
+                        userId,
+                        TransactionType.EXPENSE,
+                        start,
+                        end
+                );
+
+        // STEP 2: Get refunds received in this month
+        List<CategoryExpenseResponse> refunds =
+                refundRepository.getRefundBreakdownByCategory(
+                        userId,
+                        start,
+                        end
+                );
+
+        // STEP 3: Group by category ID
+        Map<Long, CategoryExpenseResponse> netSpending =
+                new HashMap<>();
+
+        for (CategoryExpenseResponse expense : expenses) {
+            netSpending.put(
+                    expense.getCategoryId(),
+                    expense
+            );
+        }
+
+        // STEP 4: Subtract refunds from category spending
+        for (CategoryExpenseResponse refund : refunds) {
+
+            CategoryExpenseResponse adjustment =
+                    new CategoryExpenseResponse(
+                            refund.getCategoryId(),
+                            refund.getCategoryName(),
+                            refund.getTotalSpent().negate()
+                    );
+
+            netSpending.merge(
+                    refund.getCategoryId(),
+                    adjustment,
+                    (existing, incoming) ->
+                            new CategoryExpenseResponse(
+                                    existing.getCategoryId(),
+                                    existing.getCategoryName(),
+                                    existing.getTotalSpent().add(
+                                            incoming.getTotalSpent()
+                                    )
+                            )
+            );
+        }
+
+        // STEP 5: Return highest net spending first
+        return netSpending.values()
+                .stream()
+                .sorted(
+                        Comparator.comparing(
+                                CategoryExpenseResponse::getTotalSpent
+                        ).reversed()
+                )
+                .toList();
+    }
+
+
+    public record Line(String name, String amount) {}
+    public record Trend(int year, int month, String income, String netSpending) {}
+    public record MonthlyReport(int year, int month, String income, String grossSpending, String refunds,
+                                String netSpending, String savings, String savingsRate, List<Line> categories,
+                                List<Line> merchants, List<Trend> trend) {}
+
+    private static String money(BigDecimal value) {
+        return value.setScale(2).toPlainString();
+    }
+
+    @Transactional(readOnly = true, isolation = org.springframework.transaction.annotation.Isolation.REPEATABLE_READ)
+    public MonthlyReport report(long userId, int year, int month) {
+        var summary = getMonthlySummary(userId, year, month);
+        var income = summary.getTotalIncome();
+        var savings = summary.getNetSavings();
+        var rate = income.signum() > 0 ? savings.movePointRight(2)
+                .divide(income, 2, java.math.RoundingMode.HALF_UP).toPlainString() : null;
+        var categoryLines = getCategoryExpenses(userId, year, month).stream()
+                .map(row -> new Line(row.getCategoryName(), money(row.getTotalSpent()))).toList();
+        var merchantLines = breakdowns(userId, year, month).merchants().stream()
+                .map(row -> new Line(row.name(), money(row.amount()))).toList();
+        int months = Math.min(6, (year - 2000) * 12 + month);
+        var trend = getMonthlyTrends(userId, year, month, months).stream()
+                .map(row -> new Trend(row.getYear(), row.getMonth(), money(row.getTotalIncome()), money(row.getNetExpenses())))
+                .toList();
+        return new MonthlyReport(year, month, money(income), money(summary.getTotalExpenses()),
+                money(summary.getTotalRefunds()), money(summary.getNetExpenses()), money(savings), rate,
+                categoryLines, merchantLines, trend);
+    }
+
+    public record RangeAnalytics(MonthlySummaryResponse summary, List<CategoryExpenseResponse> categories) {}
+    public record Period(LocalDate from, LocalDate through, MonthlySummaryResponse totals) {}
+
+    @Transactional(readOnly = true)
+    public RangeAnalytics range(Long userId, LocalDate from, LocalDate through) {
+        validateRange(from, through, 366);
+        var start = from.atStartOfDay(ZONE).toInstant();
+        var end = through.plusDays(1).atStartOfDay(ZONE).toInstant();
+        return new RangeAnalytics(summarize(userId, from.getYear(), from.getMonthValue(), start, end),
+                categories(userId, start, end));
+    }
+
+    @Transactional(readOnly = true)
+    public List<Period> periods(Long userId, LocalDate from, LocalDate through, boolean weekly) {
+        validateRange(from, through, weekly ? 366 : 31);
+        List<Period> periods = new ArrayList<>();
+        for (var day = from; !day.isAfter(through); ) {
+            var next = day.plusDays(weekly ? 7 : 1);
+            if (next.isAfter(through.plusDays(1))) next = through.plusDays(1);
+            periods.add(new Period(day, next.minusDays(1), summarize(userId, day.getYear(), day.getMonthValue(),
+                    day.atStartOfDay(ZONE).toInstant(), next.atStartOfDay(ZONE).toInstant())));
+            day = next;
+        }
+        return periods;
+    }
+
+    public record Breakdowns(List<SpendingTotal> merchants, List<SpendingTotal> groups) {}
+
+    @Transactional(readOnly = true)
+    public Breakdowns breakdowns(Long userId, int year, int month) {
+        validateMonth(year, month);
+        var selected = YearMonth.of(year, month);
+        var start = getMonthStart(selected);
+        var end = getMonthStart(selected.plusMonths(1));
+        Map<String, BigDecimal> totals = new HashMap<>();
+        transactionRepository.merchantExpenses(userId, TransactionType.EXPENSE, start, end)
+                .forEach(item -> totals.merge(item.name(), item.amount(), BigDecimal::add));
+        refundRepository.merchantRefunds(userId, start, end)
+                .forEach(item -> totals.merge(item.name(), item.amount().negate(), BigDecimal::add));
+        var merchants = totals.entrySet().stream().map(item -> new SpendingTotal(item.getKey(), item.getValue()))
+                .sorted(Comparator.comparing(SpendingTotal::amount).reversed().thenComparing(SpendingTotal::name)).toList();
+        return new Breakdowns(merchants, sharedExpenses.groupSpending(userId, start, end));
+    }
+
+    private void validateRange(LocalDate from, LocalDate through, int maxDays) {
+        if (from.getYear() < 2000 || through.getYear() > 2100 || from.isAfter(through) ||
+                ChronoUnit.DAYS.between(from, through) >= maxDays) {
+            throw new ResponseStatusException(HttpStatus.BAD_REQUEST, "Select a date range of up to " + maxDays + " days");
+        }
+    }
+
+    // ==========================================
+    // 3. MONTHLY INCOME & EXPENSE TRENDS
+    // ==========================================
+
+
+    @Transactional(readOnly = true)
+    public List<MonthlyTrendResponse> getMonthlyTrends(
+            Long userId,
+            int year,
+            int month,
+            int months) {
+
+        validateMonth(year, month);
+
+        if (months < 1 || months > 12) {
+            throw new ResponseStatusException(
+                    HttpStatus.BAD_REQUEST,
+                    "Months must be between 1 and 12"
+            );
+        }
+
+        YearMonth endMonth = YearMonth.of(year, month);
+
+        List<MonthlyTrendResponse> trends =
+                new ArrayList<>();
+
+        for (int i = months - 1; i >= 0; i--) {
+
+            YearMonth currentMonth =
+                    endMonth.minusMonths(i);
+
+            Instant start = getMonthStart(currentMonth);
+
+            Instant end = getMonthStart(
+                    currentMonth.plusMonths(1)
+            );
+
+            // 1. Calculate monthly income
+            BigDecimal income =
+                    transactionRepository
+                            .sumByUserAndTypeAndDateRange(
+                                    userId,
+                                    TransactionType.INCOME,
+                                    start,
+                                    end
+                            );
+
+            // 2. Calculate gross expenses
+            BigDecimal expenses =
+                    transactionRepository
+                            .sumByUserAndTypeAndDateRange(
+                                    userId,
+                                    TransactionType.EXPENSE,
+                                    start,
+                                    end
+                            );
+
+            // 3. Calculate refunds received
+            BigDecimal refunds =
+                    refundRepository
+                            .sumRefundsByUserAndDateRange(
+                                    userId,
+                                    start,
+                                    end
+                            );
+
+            income = zeroIfNull(income);
+            expenses = zeroIfNull(expenses);
+            refunds = zeroIfNull(refunds);
+
+            // 4. Calculate net spending
+            BigDecimal netExpenses =
+                    expenses.subtract(refunds);
+
+            // 5. Create monthly response
+            MonthlyTrendResponse trend =
+                    new MonthlyTrendResponse(
+                            currentMonth.getYear(),
+                            currentMonth.getMonthValue(),
+                            income,
+                            expenses
+                    );
+
+            // 6. Include refund calculations
+            trend.setTotalRefunds(refunds);
+            trend.setNetExpenses(netExpenses);
+
+            trends.add(trend);
+        }
+
+        return trends;
+    }
+
+
+    // ==========================================
+    // 4. HELPER METHODS
+    // ==========================================
+
+    private void validateMonth(int year, int month) {
+
+        if (year < 2000 || year > 2100 ||
+                month < 1 || month > 12) {
+
+            throw new ResponseStatusException(
+                    HttpStatus.BAD_REQUEST,
+                    "Invalid year or month"
+            );
+        }
+    }
+
+    private Instant getMonthStart(YearMonth month) {
+
+        return month
+                .atDay(1)
+                .atStartOfDay(ZONE)
+                .toInstant();
+    }
+
+    private BigDecimal zeroIfNull(BigDecimal amount) {
+
+        return amount == null
+                ? BigDecimal.ZERO
+                : amount;
+    }
+}

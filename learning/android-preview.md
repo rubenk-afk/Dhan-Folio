@@ -1,0 +1,32 @@
+# Android preview build
+
+The appearance update APK is **Dhan-Folio-Android-Appearance-Preview.apk**, beside the project folder. The earlier **Dhan-Folio-Android-Preview.apk** is retained as the known-good build. It includes the app's JavaScript, the native UPI module and the notification library. Metro is unnecessary for this build. It connects to the local Spring backend at http://127.0.0.1:8092 through USB forwarding.
+
+1. Start **Start Lesson 11.command** on the Mac.
+2. Connect the OnePlus 11R over USB. Enable USB debugging on the phone and approve its debugging prompt.
+3. Keep the new APK beside the **Dhan-Folio** folder and run **Install Android Preview.command**. The installer uses a separate ADB server on port 5038.
+4. Open Dhan Folio on the phone and sign in. The test inbox remains at http://127.0.0.1:8025 on the Mac.
+5. Open **Insights → Recurring transactions and reminders** and enable device reminders if desired. The phone shows the notification permission prompt.
+
+The update uses the same generated Android development key and application ID as the earlier preview. The installer uses `adb install -r`, which updates the app in place and preserves its data. Do not uninstall the app first. Keep a separate backup of any data you care about. Use fictional data for this preview. It targets ARM64 devices, including the OnePlus 11R. The local preview network configuration permits HTTP only for localhost and 127.0.0.1. [Android network configuration](https://developer.android.com/privacy-and-security/security-config)
+
+To rebuild, run **Build Android Preview.command**. On this Mac, the script uses the private SDK under **work/android-sdk**, NDK 28.2.13676358, Build Tools 37.0.0 and CMake 3.22.1. Gradle 9.4.1 and its cache are also in the workspace. The source ZIP excludes these downloaded tools and generated native build folders. Another Mac needs its own Android SDK and the same build dependencies.
+
+The **FOLIO_LOCAL_PREVIEW=true** flag activates the Expo configuration plugin in **mobile/plugins/withLocalPreview.js** for the preview build. Normal prebuilds leave that plugin inactive.
+
+Validation for the original preview completed on this Mac; appearance update results are recorded below.
+
+- Android release compilation and lint passed.
+- The custom UPI Kotlin module compiled.
+- APK Signature Scheme v2 verification passed.
+- The APK contains the bundled app and ARM64 native libraries.
+- All 21 JavaScript tests passed, including reminder refresh, pause, permission denial and sign-out.
+- No Android phone was connected, so installation, notification delivery and real UPI capture remain unverified.
+
+The reminder update preserves unchanged scheduled notifications instead of cancelling and recreating them on every refresh. Changed dates and paused plans update only their own notifications.
+
+## Appearance update verification
+
+The new APK was built from the current Light/Dark/System source with the same local USB API URL, `http://127.0.0.1:8092`. It includes the compiled native UPI module and notifications. Release compilation and lint passed. Android package `dev.dhanfolio.lesson`, versionCode 1, ARM64 architecture and v2 signing certificate SHA-256 `fac61745dc0903786fb9ede62a962b399f7348f0bb6f899b8332667591033b9c` match the earlier preview. The APK contains `assets/index.android.bundle`, including appearance settings and the local backend URL. SHA-256 of the new APK: `66f1489ed80f2fbfd5fcec435c26d3f6c42687c136022d46cb257a156552bd97`. The earlier APK remains unchanged. All 21 JavaScript tests passed, and the local web entry point returned HTTP 200. No phone was attached, so device appearance, data retention after install, notification delivery and UPI capture remain unverified.
+
+On the phone, start **Start Lesson 11.command** on the Mac, connect the OnePlus with USB debugging, then run **Install Android Preview.command**. It checks for the new APK, installs with `adb install -r`, and forwards phone port 8092 to the Mac. Open Dhan Folio and choose **Profile → Settings → Appearance**. Switch Light/Dark, choose System and change the phone's OS theme, fully close and reopen the app, then check Home, Activity, Pay, Insights, Profile, the transaction form, an input keyboard, and a reminder permission/dialog. Use fictional test data. Existing app data should still be present after the update; stop if Android reports a signature mismatch rather than uninstalling. SMS/notification capture requires separate on-device permission and a test message.

@@ -1,0 +1,136 @@
+import React,{useState,useEffect} from 'react';
+import {View} from 'react-native';
+import {Text,TextInput,useTheme} from './ui';
+import {randomUUID} from 'expo-crypto';
+import {Button,s,} from './ui';
+import {decimal} from './money';
+import {request} from './api';
+
+const owner={id:null,name:'You'};
+const modes={EQUAL:'Equal',EXACT:'Exact amounts',PERCENTAGE:'Percentages',CUSTOM:'Weights'};
+function Field({label,value,change,numeric=false,max=120}){
+  const {s,ink,muted,cream,green,serif,row,spread,palette,onCard,mode:appearanceMode}=useTheme();
+  return <><Text style={s.field}>{label}</Text><TextInput accessibilityLabel={label} style={s.input} value={value}
+    keyboardType={numeric?'decimal-pad':'default'} maxLength={max} onChangeText={change}/></>;
+}
+export default function GroupBook({token,currency,hidden,run,busy,close,backLabel='Back to dashboard'}){
+  const {s,ink,muted,cream,green,serif,row,spread,palette,onCard,mode:appearanceMode}=useTheme();
+  const [groups,setGroups]=useState([]);
+  const [friends,setFriends]=useState([]);
+  const [book,setBook]=useState(null);
+  const [form,setForm]=useState(null);
+  const [name,setName]=useState('');
+  const [note,setNote]=useState('');
+  const call=(path,data,method)=>request(path,token,data,method);
+  const money=v=>hidden?'••••':currency+' '+v;
+  const action=(label,go,disabled=false)=><Button label={label} style={s.link} disabled={busy||disabled} onPress={go}><Text style={s.linkText}>{label}</Text></Button>;
+  function edit(patch){setForm({...form,...patch});}
+  async function home(){
+    const list=await call('groups');setGroups(list);setBook(null);setForm(null);setName('');
+  }
+  async function open(group){
+    const path='groups/'+group.id;
+    const [members,expenses,settlements,balance,contacts]=await Promise.all([
+      call(path+'/members'),call(path+'/expenses'),call(path+'/settlements'),call(path+'/balances'),call('friends')]);
+    setFriends(contacts);setBook({group,path,members,expenses,settlements,balance});setForm(null);setName('');
+  }
+  useEffect(()=>{run(home);},[]);
+  const people=[owner,...(book?.members || []).map(m=>({id:m.friendId,name:m.friendName}))];
+  function startBill(){
+    run(async()=>{
+      const transactions=await call('transactions');
+      setForm({kind:'bill',title:'',amount:'',payer:null,mode:'EQUAL',ids:people.map(p=>p.id),values:{},source:null,
+        purchases:transactions.filter(t=>t.type==='EXPENSE')});
+    });
+  }
+  async function saveBill(){
+    const amount=decimal(form.amount);
+    if(!amount || !form.title.trim() || !form.ids.length) throw Error('Enter a title, a positive total and at least one participant.');
+    const participants=people.filter(p=>form.ids.includes(p.id)).map(p=>{
+      const value=form.values[p.id] || '';
+      if(form.mode==='EXACT'){
+        const share=decimal(value);
+        if(!share) throw Error('Enter a positive amount for every selected person.');
+        return {friendId:p.id,amount:share};
+      }
+      if(['CUSTOM','PERCENTAGE'].includes(form.mode)){
+        if(!/^\d{1,9}(\.\d{1,4})?$/.test(value) || Number(value)<=0) throw Error('Enter a positive portion with up to four decimal places.');
+        return {friendId:p.id,portion:value};
+      }
+      return {friendId:p.id};
+    });
+    try{
+      await call(book.path+'/expenses',{title:form.title.trim(),amount,paidByFriendId:form.payer,sourceTransactionId:form.source,
+        splitMode:form.mode,participants});
+    }catch(e){
+      if(e.status===0 || e.status>=500){setForm(null);throw Error('Bill save unconfirmed. Refresh group history before entering it again.');}
+      if(e.status===400) throw Error('Check the split. Exact amounts must equal the bill, percentages must total 100, and each share must be at least 0.01.');
+      throw e;
+    }
+    setForm(null);await open(book.group);
+  }
+  async function saveSettlement(){
+    const amount=decimal(form.amount);
+    if(!amount) throw Error('Enter a positive repayment.');
+    const idFor=key=>book.balance.balances.find(p=>p.participantKey===key).friendId;
+    await call(book.path+'/settlements',{clientRequestId:form.key,fromFriendId:idFor(form.payment.fromParticipantKey),
+      toFriendId:idFor(form.payment.toParticipantKey),amount});
+    setForm(null);await open(book.group);
+  }
+  async function changeName(path){
+    if(!name.trim()) throw Error('Enter a name.');
+    const result=await call(path,{name:name.trim()});setName('');
+    if(path==='groups') await open(result);
+    else {setFriends(await call('friends'));setNote('Friend saved. Choose Add below to include them in this group.');}
+  }
+  if(!book) return <View>{action(backLabel,close)}<Text style={s.heading}>Shared expenses</Text>
+    <Field label="New group name" value={name} change={setName}/>{action('Create group',()=>run(()=>changeName('groups')))}
+    {action('Refresh groups',()=>run(home))}
+    {groups.map(g=><View key={g.id}>{action(g.name,()=>run(()=>open(g)))}</View>)}</View>;
+  if(form?.kind==='bill') return <View>{action('Back to group',()=>setForm(null))}
+    <Text style={s.heading}>Split a bill</Text><Field label="Bill title" value={form.title} change={title=>edit({title})}/>
+    <Field label={'Total · '+currency} value={form.amount} change={amount=>edit({amount,source:null})} numeric max={20}/>
+    <Text style={s.field}>Who paid?</Text>{people.map(p=><View key={'payer'+p.id}>{action((form.payer===p.id?'✓ ':'')+p.name,()=>edit({payer:p.id,source:null}))}</View>)}
+    {form.payer===null && <><Text style={s.field}>Link an existing personal expense (optional)</Text>
+      {form.source!==null && action('Remove link',()=>edit({source:null}))}
+      {form.purchases.filter(t=>t.exactAmount===decimal(form.amount)).map(t=><View key={t.id}>{action((form.source===t.id?'✓ ':'')+t.description+' · #'+t.id,()=>edit({source:t.id}))}</View>)}</>}
+    <Text style={s.field}>Split method</Text>{Object.entries(modes).map(([id,label])=><View key={id}>{action((id===form.mode?'✓ ':'')+label,()=>edit({mode:id}))}</View>)}
+    <Text style={s.field}>Who shares this bill?</Text>{people.map(p=>{
+      const included=form.ids.includes(p.id);
+      return <View key={'share'+p.id}>{action((included?'✓ ':'')+p.name,()=>edit({ids:included?form.ids.filter(i=>i!==p.id):[...form.ids,p.id]}))}
+        {included && form.mode!=='EQUAL' && <Field label={p.name+' · '+modes[form.mode]} value={form.values[p.id] || ''} numeric
+          change={v=>edit({values:{...form.values,[p.id]:v}})}/>}</View>;
+    })}{action('Save bill',()=>run(saveBill))}</View>;
+  if(form?.kind==='settle') return <View>{action('Back to group',()=>setForm(null))}
+    <Text style={s.heading}>Record repayment</Text><Text style={s.title}>{form.payment.fromName} → {form.payment.toName}</Text>
+    <Field label={'Amount repaid · '+currency} value={form.amount} change={amount=>edit({amount,key:randomUUID()})} numeric max={20}/>
+    <Text style={s.muted}>Record the amount already paid. This updates the group balance.</Text>
+    {action('Confirm repayment',()=>run(saveSettlement))}</View>;
+  return <View>{action('All groups',()=>run(home))}<Text style={s.heading}>{book.group.name}</Text>
+    {action('Refresh group',()=>run(()=>open(book.group)))}
+    <Text style={s.section}>Members</Text><Text style={s.title}>{people.map(p=>p.name).join(' · ')}</Text>
+    <Field label="New friend name" value={name} change={setName}/>
+    {action('Create friend',()=>run(()=>changeName('friends')))}
+    {!!note && <Text style={s.muted}>{note}</Text>}
+    {friends.filter(f=>!people.some(p=>p.id===f.id)).map(f=><View key={f.id}>{action('Add '+f.name,()=>run(async()=>{
+      await call(book.path+'/members',{friendId:f.id});setNote('');await open(book.group);
+    }))}</View>)}
+    {action('Split a bill',startBill)}
+    <Text style={s.section}>Balances</Text><Text style={s.muted}>Positive means owed to the person. Negative means they owe the group.</Text>
+    {book.balance.balances.map(b=><Text key={b.participantKey} style={s.title}>{b.name} · {money(b.exactNet)}</Text>)}
+    {!book.balance.suggestedPayments.length && <Text style={s.muted}>No repayments outstanding.</Text>}
+    {book.balance.suggestedPayments.map(p=><View key={p.fromParticipantKey+p.toParticipantKey}>{action('Record '+p.fromName+' → '+p.toName+' · '+money(p.exactAmount),()=>setForm({kind:'settle',payment:p,amount:p.exactAmount,key:randomUUID()}))}</View>)}
+    <Text style={s.section}>Bills</Text>{book.expenses.map(e=><View key={e.id} style={s.item}>
+      <Text style={s.title}>{e.title} · {money(e.exactAmount)}{e.voided?' · Voided':''}</Text>
+      <Text style={s.muted}>Paid by {e.paidByName} · {modes[e.splitMode]}{e.sourceTransactionId?' · Linked expense #'+e.sourceTransactionId:''}</Text>
+      {e.splits.map(p=><Text key={p.id}>{p.participantName} · {money(p.exactAmount)}</Text>)}
+      {!e.voided && action(form?.voidBill===e.id?'Confirm void bill':'Void bill',()=>form?.voidBill===e.id?run(async()=>{
+        await call(book.path+'/expenses/'+e.id,null,'DELETE');await open(book.group);
+      }):setForm({voidBill:e.id}))}</View>)}
+    <Text style={s.section}>Repayments</Text>{book.settlements.map(r=><View key={r.id} style={s.item}>
+      <Text>{r.fromName} → {r.toName} · {money(r.exactAmount)}</Text>
+      {action(form?.voidPayment===r.id?'Confirm void repayment':'Void repayment',()=>form?.voidPayment===r.id?run(async()=>{
+        await call(book.path+'/settlements/'+r.id,null,'DELETE');await open(book.group);
+      }):setForm({voidPayment:r.id}))}</View>)}
+  </View>;
+}

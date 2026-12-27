@@ -1,0 +1,14 @@
+const summary=[['Income','income'],['Gross spending','grossSpending'],['Refunds received','refunds'],
+  ['Net spending','netSpending'],['Net savings','savings']];
+const period=(year,month)=>year+'-'+String(month).padStart(2,'0');
+
+function reportText(r,currency){
+  return ['Dhan Folio · '+period(r.year,r.month),'Cash flow · '+currency+' · Asia/Kolkata','',
+    ...summary.map(([label,key])=>label+'  '+r[key]),
+    'Savings rate  '+(r.savingsRate===null?'Unavailable':r.savingsRate+'%'),
+    ...[['Net spending by category',r.categories],['Net spending by merchant',r.merchants]].flatMap(([label,rows])=>
+      ['',label,...(rows.length?rows.map(x=>x.name+'  '+x.amount):['No spending or refunds'])]),
+    '','Month | Income | Net spending',...r.trend.map(t=>[period(t.year,t.month),t.income,t.netSpending].join(' | '))].join('\n');
+}
+
+module.exports={summary,period,reportText};

@@ -1,0 +1,250 @@
+package com.pennypilot;
+
+import com.pennypilot.entity.*;
+import com.pennypilot.repository.*;
+import com.pennypilot.security.JwtService;
+import org.junit.jupiter.api.*;
+import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.ValueSource;
+import org.springframework.beans.factory.annotation.Autowired;
+import org.springframework.beans.factory.annotation.Value;
+import org.springframework.security.crypto.password.PasswordEncoder;
+import org.springframework.test.context.TestPropertySource;
+import java.net.URI;
+import java.net.http.*;
+import java.time.Duration;
+import java.util.*;
+import tools.jackson.databind.JsonNode;
+import tools.jackson.databind.json.JsonMapper;
+import io.jsonwebtoken.Jwts;
+import io.jsonwebtoken.security.Keys;
+import static org.junit.jupiter.api.Assertions.*;
+
+@TestPropertySource(properties = "app.fixtures.unverified-registration=true")
+class SecurityIntegrationTests extends MySqlIntegrationTest {
+    @Value("${local.server.port}") int port;
+    @Autowired UserRepository users;
+    @Autowired AccountRepository accounts;
+    @Autowired JwtService jwt;
+    @Autowired com.pennypilot.service.GoogleIdentityService google;
+    @Autowired PasswordEncoder encoder;
+    static final HttpClient client=HttpClient.newBuilder().connectTimeout(Duration.ofSeconds(5)).build();
+    static final JsonMapper json=JsonMapper.builder().build();
+    User owner,other; String token,otherToken;Long account;
+    @BeforeEach void setup() {
+        owner=users.save(new User("Owner",UUID.randomUUID()+"@example.invalid",encoder.encode("Test-only-Password1!")));
+        other=users.save(new User("Other",UUID.randomUUID()+"@example.invalid",encoder.encode("Test-only-Password1!")));
+        token=jwt.generateToken(owner.getId());otherToken=jwt.generateToken(other.getId());
+        Account a=new Account();a.setUser(owner);a.setName("Owner bank");a.setType(AccountType.BANK);a.setBalance(new java.math.BigDecimal("100"));account=accounts.save(a).getId();
+    }
+    HttpResponse<String> call(String method,String path,String auth,String body) throws Exception {
+        var b=HttpRequest.newBuilder(URI.create("http://127.0.0.1:"+port+path)).timeout(Duration.ofSeconds(10));
+        if(auth!=null)b.header("Authorization",auth);
+        if(body!=null)b.header("Content-Type","application/json");
+        return client.send(b.method(method,body==null?HttpRequest.BodyPublishers.noBody():HttpRequest.BodyPublishers.ofString(body)).build(),HttpResponse.BodyHandlers.ofString());
+    }
+    String bearer(String value){return "Bearer "+value;}
+    JsonNode body(HttpResponse<String> r){return json.readTree(r.body());}
+    @ParameterizedTest @ValueSource(strings={"/api/accounts","/api/transactions","/api/groups","/api/friends","/api/categories","/api/upi/captures","/api/auth/me"})
+    void protectedEndpointsRejectAnonymousRequests(String path) throws Exception {assertEquals(401,call("GET",path,null,null).statusCode());}
+    @Test void malformedAndTamperedTokensRejected() throws Exception {
+        assertEquals(401,call("GET","/api/auth/me","Bearer not-a-token",null).statusCode());
+        String[] parts=token.split("\\.");parts[1]=Base64.getUrlEncoder().withoutPadding().encodeToString("{\"sub\":\"1\",\"exp\":9999999999}".getBytes());
+        assertEquals(401,call("GET","/api/auth/me",bearer(String.join(".",parts)),null).statusCode());
+    }
+    @Test void expiredTokenRejected() throws Exception {
+        var key=Keys.hmacShaKeyFor(Base64.getDecoder().decode("dGVzdC1vbmx5LW5vdC1hLWRlcGxveW1lbnQtc2VjcmV0LTAwMDE="));
+        String expired=Jwts.builder().subject(owner.getId().toString()).expiration(new Date(System.currentTimeMillis()-60000)).signWith(key).compact();
+        assertEquals(401,call("GET","/api/auth/me",bearer(expired),null).statusCode());
+    }
+    @Test void deletedUserTokenRejected() throws Exception {
+        User removed=users.save(new User("Deleted",UUID.randomUUID()+"@example.invalid","unused"));String t=jwt.generateToken(removed.getId());users.delete(removed);
+        assertEquals(401,call("GET","/api/auth/me",bearer(t),null).statusCode());
+    }
+    @Test void loginReturnsUsableTokenAndNoPasswordHash() throws Exception {
+        var login=call("POST","/api/auth/login",null,json.writeValueAsString(Map.of("email",owner.getEmail(),"password","Test-only-Password1!")));
+        assertEquals(200,login.statusCode());assertFalse(login.body().contains("password"));
+        var me=call("GET","/api/auth/me",bearer(body(login).get("accessToken").asText()),null);assertEquals(200,me.statusCode());assertEquals(owner.getId(),body(me).get("id").asLong());
+    }
+    @Test void wrongPasswordRejectedAndBasicAuthenticationDisabled() throws Exception {
+        assertEquals(401,call("POST","/api/auth/login",null,json.writeValueAsString(Map.of("email",owner.getEmail(),"password","incorrect"))).statusCode());
+        String basic=Base64.getEncoder().encodeToString((owner.getEmail()+":Test-only-Password1!").getBytes());
+        assertEquals(401,call("GET","/api/accounts","Basic "+basic,null).statusCode());
+    }
+    @Test void httpOwnershipCannotBeOverriddenByBodyOrQuery() throws Exception {
+        var list=call("GET","/api/accounts?userId="+owner.getId(),bearer(otherToken),null);assertEquals(200,list.statusCode());assertEquals(0,body(list).size());
+        String input=json.writeValueAsString(Map.of("userId",owner.getId(),"type","EXPENSE","amount",10,"sourceAccountId",account));
+        assertEquals(404,call("POST","/api/transactions",bearer(otherToken),input).statusCode());
+        assertEquals(404,call("PATCH","/api/accounts/"+account,bearer(otherToken),"{\"name\":\"stolen\"}").statusCode());
+        assertEquals(0,new java.math.BigDecimal("100").compareTo(accounts.findById(account).orElseThrow().getBalance()));
+    }
+    @Test void httpIdempotencyAndValidation() throws Exception {
+        String input=json.writeValueAsString(Map.of("clientRequestId",UUID.randomUUID().toString(),"type","EXPENSE","amount",10,"sourceAccountId",account));
+        var a=call("POST","/api/transactions",bearer(token),input);var b=call("POST","/api/transactions",bearer(token),input);
+        assertEquals(201,a.statusCode());assertEquals(201,b.statusCode());assertEquals(body(a).get("id"),body(b).get("id"));
+        assertEquals(400,call("POST","/api/transactions",bearer(token),input.replace("EXPENSE","INVALID")).statusCode());
+        assertEquals(400,call("POST","/api/transactions",bearer(token),"{").statusCode());
+        assertEquals(0,new java.math.BigDecimal("90").compareTo(accounts.findById(account).orElseThrow().getBalance()));
+    }
+    @Test void archivedAccountsAreVisibleOnlyToTheirOwnerAndCanBeRestored() throws Exception {
+        var created = call("POST", "/api/accounts", bearer(token),
+                json.writeValueAsString(Map.of("name", "Archived wallet", "type", "WALLET", "initialBalance", 0)));
+        assertEquals(201, created.statusCode());
+        long id = body(created).get("id").asLong();
+        assertEquals(204, call("DELETE", "/api/accounts/" + id, bearer(token), null).statusCode());
+        assertEquals(1, body(call("GET", "/api/accounts/archived", bearer(token), null)).size());
+        assertEquals(0, body(call("GET", "/api/accounts/archived", bearer(otherToken), null)).size());
+        assertEquals(404, call("POST", "/api/accounts/" + id + "/restore", bearer(otherToken), null).statusCode());
+        assertEquals(204, call("POST", "/api/accounts/" + id + "/restore", bearer(token), null).statusCode());
+        assertEquals(0, body(call("GET", "/api/accounts/archived", bearer(token), null)).size());
+    }
+
+    @Test void refundHistoryShowsOnlyTheOwnersRecords() throws Exception {
+        var expense = call("POST", "/api/transactions", bearer(token),
+                json.writeValueAsString(Map.of("type", "EXPENSE", "amount", 20, "sourceAccountId", account)));
+        assertEquals(201, expense.statusCode());
+        String path = "/api/transactions/" + body(expense).get("id").asLong() + "/refunds";
+        assertEquals(0, body(call("GET", path, bearer(token), null)).size());
+        assertEquals(201, call("POST", path, bearer(token), "{\"amount\":2.50,\"reason\":\"Returned item\"}").statusCode());
+        var history = call("GET", path, bearer(token), null);
+        assertEquals(200, history.statusCode());
+        assertEquals(1, body(history).size());
+        assertEquals("Returned item", body(history).get(0).get("reason").asText());
+        assertEquals(0, new java.math.BigDecimal("2.50").compareTo(body(history).get(0).get("amount").decimalValue()));
+        assertEquals(404, call("GET", path, bearer(otherToken), null).statusCode());
+        assertEquals(401, call("GET", path, null, null).statusCode());
+    }
+
+    @Test void registrationRejectsOversizedAndDuplicateCredentials() throws Exception {
+        String input=json.writeValueAsString(Map.of("name","New","email",owner.getEmail(),"password","Test-only-Password1!"));
+        assertEquals(409,call("POST","/api/users",null,input).statusCode());
+        String huge=json.writeValueAsString(Map.of("name","New","email",UUID.randomUUID()+"@example.invalid","password","é".repeat(40)));
+        var r=call("POST","/api/users",null,huge);assertEquals(400,r.statusCode());assertFalse(r.body().contains("stackTrace"));assertFalse(r.body().contains("password_hash"));
+    }
+
+    Long createCapture(String value) throws Exception {
+        var r=call("POST","/api/upi/captures",bearer(token),json.writeValueAsString(Map.of(
+            "clientEventId",UUID.randomUUID().toString(),"direction","DEBIT","amount",value,
+            "sourcePackage","com.test.upi","occurredAt",java.time.Instant.now().toString())));
+        assertEquals(201,r.statusCode());return body(r).get("id").asLong();
+    }
+    @Test void upiReviewDefaultsOmittedDuplicateFlagToFalse() throws Exception {
+        Long id=createCapture("12.34");
+        var r=call("POST","/api/upi/review",bearer(token),json.writeValueAsString(Map.of("captureId",id,"action","CONFIRM","accountId",account)));
+        assertEquals(200,r.statusCode());assertEquals("CONFIRMED",body(r).get("status").asText());
+        Long duplicate=createCapture("12.34");
+        assertEquals(409,call("POST","/api/upi/review",bearer(token),json.writeValueAsString(Map.of("captureId",duplicate,"action","CONFIRM","accountId",account))).statusCode());
+    }
+    @Test void upiBatchDismissAcceptsOmittedOptionalFlag() throws Exception {
+        Long a=createCapture("1"),b=createCapture("2");
+        var r=call("POST","/api/upi/review/batch",bearer(token),json.writeValueAsString(Map.of("actions",List.of(Map.of("captureId",a,"action","DISMISS"),Map.of("captureId",b,"action","DISMISS")))));
+        assertEquals(200,r.statusCode());assertEquals(2,body(r).get("processed").asInt());
+    }
+
+    @Test void receiptIsPrivateAndFollowsAConfirmedPayment() throws Exception {
+        long capture = createCapture("22.50");
+        String provisional = "/api/receipts/UPI_CAPTURE/" + capture;
+        byte[] first = receiptPng(java.awt.Color.BLUE);
+        byte[] second = receiptPng(java.awt.Color.RED);
+        assertEquals(404, receipt("GET", provisional, token, null).statusCode());
+        assertEquals(400, receipt("PUT", provisional, token, new byte[]{1, 2, 3}).statusCode());
+        assertEquals(413, receipt("PUT", provisional, token, new byte[2 * 1024 * 1024 + 1]).statusCode());
+        assertEquals(404, receipt("PUT", provisional, otherToken, first).statusCode());
+        assertEquals(204, receipt("PUT", provisional, token, first).statusCode());
+        assertEquals(404, receipt("GET", provisional, otherToken, null).statusCode());
+        assertEquals(401, call("GET", provisional, null, null).statusCode());
+        var confirmation = call("POST", "/api/upi/review", bearer(token), json.writeValueAsString(Map.of(
+                "captureId", capture, "action", "CONFIRM", "accountId", account)));
+        assertEquals(200, confirmation.statusCode(), confirmation.body());
+        String transaction = "/api/receipts/TRANSACTION/" + body(confirmation).get("linkedTransactionId").asLong();
+        assertEquals(404, receipt("GET", provisional, token, null).statusCode());
+        var attached = receipt("GET", transaction, token, null);
+        assertEquals(200, attached.statusCode());
+        assertEquals("image/png", attached.headers().firstValue("Content-Type").orElseThrow());
+        assertTrue(attached.headers().firstValue("Cache-Control").orElseThrow().contains("no-store"));
+        assertArrayEquals(first, attached.body());
+        assertEquals(204, receipt("PUT", transaction, token, second).statusCode());
+        assertArrayEquals(second, receipt("GET", transaction, token, null).body());
+        assertEquals(404, receipt("DELETE", transaction, otherToken, null).statusCode());
+        assertEquals(204, receipt("DELETE", transaction, token, null).statusCode());
+        assertEquals(404, receipt("GET", transaction, token, null).statusCode());
+        assertEquals(0, new java.math.BigDecimal("77.50").compareTo(accounts.findById(account).orElseThrow().getBalance()));
+    }
+
+    private HttpResponse<byte[]> receipt(String operation, String path, String userToken, byte[] image) throws Exception {
+        var request = HttpRequest.newBuilder(URI.create("http://127.0.0.1:" + port + path))
+                .header("Authorization", bearer(userToken)).timeout(Duration.ofSeconds(10));
+        if (image != null) request.header("Content-Type", "image/png");
+        return client.send(request.method(operation, image == null ? HttpRequest.BodyPublishers.noBody()
+                : HttpRequest.BodyPublishers.ofByteArray(image)).build(), HttpResponse.BodyHandlers.ofByteArray());
+    }
+
+    private static byte[] receiptPng(java.awt.Color color) throws java.io.IOException {
+        var image = new java.awt.image.BufferedImage(4, 4, java.awt.image.BufferedImage.TYPE_INT_RGB);
+        image.setRGB(0, 0, color.getRGB());
+        var output = new java.io.ByteArrayOutputStream();
+        javax.imageio.ImageIO.write(image, "png", output);
+        return output.toByteArray();
+    }
+
+    @Test void profileAndSessionChangesStayScopedToTheirOwner() throws Exception {
+        var name = call("PATCH", "/api/profile", bearer(token), "{\"name\":\"New name\"}");
+        assertEquals(200, name.statusCode());
+        assertEquals("New name", body(name).get("name").asText());
+        assertEquals("Other", body(call("GET", "/api/profile", bearer(otherToken), null)).get("name").asText());
+        var spare = jwt.generateToken(owner.getId());
+        var list = body(call("GET", "/api/profile/sessions", bearer(spare), null));
+        assertEquals(2, list.size());
+        String current = list.get(0).get("current").asBoolean() ? list.get(0).get("id").asText() : list.get(1).get("id").asText();
+        assertEquals(204, call("DELETE", "/api/profile/sessions/" + current, bearer(otherToken), null).statusCode());
+        assertEquals(200, call("GET", "/api/auth/me", bearer(spare), null).statusCode());
+        assertEquals(204, call("POST", "/api/auth/logout", bearer(spare), null).statusCode());
+        assertEquals(401, call("GET", "/api/auth/me", bearer(spare), null).statusCode());
+        assertEquals(200, call("GET", "/api/auth/me", bearer(token), null).statusCode());
+        var changed = call("POST", "/api/profile/password", bearer(token), json.writeValueAsString(Map.of(
+                "currentPassword", "Test-only-Password1!", "newPassword", "Updated-Password2!")));
+        assertEquals(204, changed.statusCode(), changed.body());
+        assertEquals(401, call("GET", "/api/auth/me", bearer(token), null).statusCode());
+        assertEquals(200, call("POST", "/api/auth/login", null, json.writeValueAsString(Map.of(
+                "email", owner.getEmail(), "password", "Updated-Password2!"))).statusCode());
+    }
+
+    @Test void reconciliationsPreserveHistoryAndRejectStaleBalances() throws Exception {
+        String path = "/api/accounts/" + account + "/reconciliations";
+        String body = json.writeValueAsString(Map.of("requestId", UUID.randomUUID().toString(), "expectedBalance", 100,
+                "actualBalance", 98.75, "note", "Counted cash"));
+        assertEquals(404, call("POST", path, bearer(otherToken), body).statusCode());
+        assertEquals(200, call("POST", path, bearer(token), body).statusCode());
+        assertEquals(200, call("POST", path, bearer(token), body).statusCode());
+        assertEquals(1, body(call("GET", path, bearer(token), null)).size());
+        assertEquals(404, call("GET", path, bearer(otherToken), null).statusCode());
+        String stale = json.writeValueAsString(Map.of("requestId", UUID.randomUUID().toString(), "expectedBalance", 100, "actualBalance", 80));
+        assertEquals(409, call("POST", path, bearer(token), stale).statusCode());
+        assertEquals(0, new java.math.BigDecimal("98.75").compareTo(accounts.findById(account).orElseThrow().getBalance()));
+        assertEquals(0, body(call("GET", "/api/transactions", bearer(token), null)).size());
+    }
+
+    @Test void googleChallengeCannotBeReusedOrMergeAccountsByEmail() throws Exception {
+        String email = UUID.randomUUID() + "@example.invalid";
+        String subject = UUID.randomUUID().toString();
+        assertEquals(503, call("POST", "/api/auth/google/challenge", null, "{}").statusCode());
+        String signedChallenge = jwt.googleChallenge(null);
+        assertThrows(org.springframework.web.server.ResponseStatusException.class,
+                () -> jwt.verifyGoogleChallenge(signedChallenge, owner.getId()));
+        var verified = jwt.verifyGoogleChallenge(signedChallenge, null);
+        var assertion = new com.pennypilot.service.GoogleIdentityService.Assertion(subject, email, "Google profile fixture", verified);
+        String session = google.signIn(assertion).get("accessToken");
+        assertEquals(200, call("GET", "/api/auth/me", bearer(session), null).statusCode());
+        assertThrows(org.springframework.web.server.ResponseStatusException.class, () -> google.signIn(assertion));
+        var collision = new com.pennypilot.service.GoogleIdentityService.Assertion(UUID.randomUUID().toString(),
+                owner.getEmail(), "Another Google profile", jwt.verifyGoogleChallenge(jwt.googleChallenge(null), null));
+        assertThrows(org.springframework.web.server.ResponseStatusException.class, () -> google.signIn(collision));
+        assertNull(users.findById(owner.getId()).orElseThrow().getGoogleSubject());
+    }
+
+    @Test void publicHealthContainsNoDetailsAndOtherActuatorRoutesRemainProtected() throws Exception {
+        var ready=call("GET","/actuator/health/readiness",null,null);assertEquals(200,ready.statusCode());assertEquals("UP",body(ready).get("status").asText());assertEquals(1,body(ready).size());
+        assertEquals(200,call("GET","/actuator/health/liveness",null,null).statusCode());
+        assertEquals(401,call("GET","/actuator/env",null,null).statusCode());
+    }
+}

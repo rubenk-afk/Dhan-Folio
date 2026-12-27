@@ -1,0 +1,307 @@
+package com.pennypilot;
+
+import com.pennypilot.dto.*;
+import com.pennypilot.entity.*;
+import com.pennypilot.repository.*;
+import com.pennypilot.service.*;
+import jakarta.persistence.EntityManager;
+import jakarta.persistence.LockModeType;
+import org.junit.jupiter.api.*;
+import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.ValueSource;
+import org.springframework.beans.factory.annotation.Autowired;
+import org.springframework.transaction.PlatformTransactionManager;
+import org.springframework.transaction.support.TransactionTemplate;
+import org.springframework.web.server.ResponseStatusException;
+import java.math.BigDecimal;
+import java.time.Instant;
+import java.util.*;
+import java.util.concurrent.*;
+import java.util.function.Supplier;
+import static org.junit.jupiter.api.Assertions.*;
+
+class FinancialIntegrityTests extends MySqlIntegrationTest {
+    @Autowired TransactionService transactions;
+    @Autowired RefundService refunds;
+    @Autowired AnalyticsService analytics;
+    @Autowired AccountService accounts;
+    @Autowired UpiCaptureService captures;
+    @Autowired UpiReviewService reviews;
+    @Autowired GroupSettlementService settlements;
+    @Autowired SharedExpenseService expenses;
+    @Autowired GroupBalanceService balances;
+    @Autowired EntityManager em;
+    @Autowired PlatformTransactionManager tm;
+    @Autowired AccountRepository accountRepository;
+    @Autowired TransactionRepository transactionRepository;
+    @Autowired RefundRepository refundRepository;
+    @Autowired UpiCaptureRepository captureRepository;
+    Long user, other, bank, wallet, foreignAccount, group, friend;
+    TransactionTemplate tx;
+
+    @BeforeEach void fixtures() {
+        tx = new TransactionTemplate(tm);
+        tx.executeWithoutResult(s -> {
+            User u = new User("Test", UUID.randomUUID()+"@example.invalid", "not-a-login-hash"); em.persist(u); user=u.getId();
+            User v = new User("Other", UUID.randomUUID()+"@example.invalid", "not-a-login-hash"); em.persist(v); other=v.getId();
+            bank=account(u,"100.00"); wallet=account(u,"20.00"); foreignAccount=account(v,"100.00");
+            ExpenseGroup g = new ExpenseGroup(); g.setOwner(u); g.setName("Test group"); em.persist(g); group=g.getId();
+            Friend f = new Friend(); f.setOwner(u); f.setName("Friend"); em.persist(f); friend=f.getId();
+            GroupMember m = new GroupMember(); m.setExpenseGroup(g); m.setFriend(f); em.persist(m);
+        });
+    }
+    Long account(User u,String value) {
+        Account a=new Account(); a.setUser(u); a.setName("Test account"); a.setType(AccountType.BANK); a.setBalance(new BigDecimal(value)); em.persist(a); return a.getId();
+    }
+    BigDecimal money(Long id) { return accountRepository.findById(id).orElseThrow().getBalance(); }
+    void amount(String expected, BigDecimal actual) { assertEquals(0,new BigDecimal(expected).compareTo(actual)); }
+    CreateTransactionRequest payment(TransactionType type,String value,Long from,Long to) {
+        var r=new CreateTransactionRequest(); r.setType(type); r.setAmount(new BigDecimal(value)); r.setSourceAccountId(from); r.setDestinationAccountId(to); return r;
+    }
+    CreateRefundRequest refund(String value) { var r=new CreateRefundRequest(); r.setAmount(new BigDecimal(value)); return r; }
+    void status(int code, Runnable r) { assertEquals(code,assertThrows(ResponseStatusException.class,r::run).getStatusCode().value()); }
+    List<Object> race(Supplier<?> a,Supplier<?> b) throws Exception {
+        try(var pool=Executors.newFixedThreadPool(2)) {
+            var gate=new CyclicBarrier(2);
+            List<Future<Object>> jobs=new ArrayList<>();
+            for(var job:List.of(a,b)) jobs.add(pool.submit(() -> {gate.await(5,TimeUnit.SECONDS); try{return job.get();}catch(ResponseStatusException e){return e.getStatusCode().value();}}));
+            return List.of(jobs.get(0).get(15,TimeUnit.SECONDS),jobs.get(1).get(15,TimeUnit.SECONDS));
+        }
+    }
+    Long expense(String value) { return transactions.createTransaction(user,payment(TransactionType.EXPENSE,value,bank,null)); }
+    CreateUpiCaptureRequest capture(UUID event,String value,String ref,Instant at) {
+        return new CreateUpiCaptureRequest(event,UpiCaptureDirection.DEBIT,new BigDecimal(value),"Merchant","com.test.upi",ref,at);
+    }
+    Long capture(String value,String ref) { return captures.createCapture(user,capture(UUID.randomUUID(),value,ref,Instant.now().minusSeconds(1))).response().id(); }
+    UpiReviewRequest confirm(Long id, boolean allow) { return new UpiReviewRequest(id,UpiReviewAction.CONFIRM,bank,null,null,null,allow); }
+    SharedExpenseResponse shared(String value) {
+        return expenses.createExpense(user,group,new CreateSharedExpenseRequest("Meal",null,new BigDecimal(value),null,null,null,SharedSplitMode.EQUAL,List.of(new SharedExpenseParticipantRequest(null,null),new SharedExpenseParticipantRequest(friend,null))));
+    }
+    CreateGroupSettlementRequest settlement(UUID key,String value,Instant at) { return new CreateGroupSettlementRequest(key,friend,null,new BigDecimal(value),null,at); }
+
+    @Test void proportionalSharedExpensesPreserveEveryPaisaAndPersonalBalance() {
+        var percent = new CreateSharedExpenseRequest("Meal", null, new BigDecimal("10.01"), null, null,
+                null, SharedSplitMode.PERCENTAGE, List.of(
+                new SharedExpenseParticipantRequest(null, null, new BigDecimal("50")),
+                new SharedExpenseParticipantRequest(friend, null, new BigDecimal("50"))));
+        var split = expenses.createExpense(user, group, percent);
+        assertEquals("PERCENTAGE", split.splitMode());
+        amount("5.01", split.splits().get(0).amount());
+        amount("5.00", split.splits().get(1).amount());
+        var custom = new CreateSharedExpenseRequest("Taxi", null, new BigDecimal("9.01"), null, null,
+                null, SharedSplitMode.CUSTOM, List.of(
+                new SharedExpenseParticipantRequest(null, null, new BigDecimal("2")),
+                new SharedExpenseParticipantRequest(friend, null, new BigDecimal("1"))));
+        split = expenses.createExpense(user, group, custom);
+        assertEquals("CUSTOM", split.splitMode());
+        amount("6.01", split.splits().get(0).amount());
+        amount("3.00", split.splits().get(1).amount());
+        var invalid = new CreateSharedExpenseRequest("Meal", null, new BigDecimal("10.01"), null, null,
+                null, SharedSplitMode.PERCENTAGE, custom.participants());
+        status(400, () -> expenses.createExpense(user, group, invalid));
+        assertEquals(2, expenses.getExpenses(user, group).size());
+        amount("100", money(bank));
+    }
+
+    @Test void analyticsUsesOccurredDateAndKeepsRefundsOutOfIncome() {
+        var day = java.time.LocalDate.now(java.time.ZoneId.of("Asia/Kolkata")).minusDays(3);
+        var start = day.atStartOfDay(java.time.ZoneId.of("Asia/Kolkata")).toInstant();
+        var request = payment(TransactionType.EXPENSE, "12.35", bank, null);
+        request.setOccurredAt(start);
+        request.setMerchant("Coffee shop");
+        request.setNote("Expense evidence");
+        request.setClientRequestId(UUID.randomUUID());
+        var transaction = transactions.createTransaction(user, request);
+        assertEquals(transaction, transactions.createTransaction(user, request));
+        var details = transactions.getTransactionById(user, transaction);
+        assertEquals(start, details.getOccurredAt());
+        assertEquals("Coffee shop", details.getMerchant());
+        var range = analytics.range(user, day, day);
+        amount("0", range.summary().getTotalIncome());
+        amount("12.35", range.summary().getNetExpenses());
+        amount("12.35", range.categories().getFirst().getTotalSpent());
+        amount("0", analytics.range(user, day.minusDays(1), day.minusDays(1)).summary().getNetExpenses());
+        refunds.createRefund(user, transaction, refund("2.35"));
+        range = analytics.range(user, day, day.plusDays(4));
+        amount("0", range.summary().getTotalIncome());
+        amount("10", range.summary().getNetExpenses());
+        assertEquals(5, analytics.periods(user, day, day.plusDays(4), false).size());
+        assertEquals(1, analytics.periods(user, day, day.plusDays(4), true).size());
+    }
+
+    @Test void transferConservesMoney() {
+        transactions.createTransaction(user,payment(TransactionType.TRANSFER,"30.25",bank,wallet));
+        amount("69.75",money(bank)); amount("50.25",money(wallet)); amount("120",money(bank).add(money(wallet)));
+    }
+    @Test void failedTransferIsAtomic() {
+        status(409,()->transactions.createTransaction(user,payment(TransactionType.TRANSFER,"100.01",bank,wallet)));
+        amount("100",money(bank)); amount("20",money(wallet)); assertTrue(transactions.getUserTransactions(user).isEmpty());
+    }
+    @ParameterizedTest @ValueSource(strings={"0","-1","1.001","100000000000000000.00"})
+    void invalidMoneyRejected(String value) {status(400,()->expense(value)); amount("100",money(bank));}
+    @Test void foreignAccountsCannotBeReadOrDebited() {
+        status(404,()->transactions.createTransaction(user,payment(TransactionType.TRANSFER,"10",bank,foreignAccount)));
+        Long id=expense("10"); status(404,()->transactions.getTransactionById(other,id));
+        status(404,()->refunds.createRefund(other,id,refund("5"))); amount("100",money(foreignAccount));
+    }
+    @Test void concurrentExpensesCannotOverdraw() throws Exception {
+        var result=race(()->expense("75"),()->expense("75"));
+        assertEquals(1,result.stream().filter(x->Objects.equals(x,409)).count()); amount("25",money(bank)); assertEquals(1,transactions.getUserTransactions(user).size());
+    }
+    @Test void oppositeTransfersConserveBalances() throws Exception {
+        var result=race(()->transactions.createTransaction(user,payment(TransactionType.TRANSFER,"10",bank,wallet)),()->transactions.createTransaction(user,payment(TransactionType.TRANSFER,"5",wallet,bank)));
+        assertTrue(result.stream().allMatch(x->x instanceof Long)); amount("95",money(bank)); amount("25",money(wallet));
+    }
+    @Test void partialRefundsCannotExceedExpense() {
+        Long id=expense("60"); refunds.createRefund(user,id,refund("15")); refunds.createRefund(user,id,refund("45"));
+        status(409,()->refunds.createRefund(user,id,refund("0.01"))); amount("100",money(bank)); amount("60",refundRepository.getTotalRefunded(id,user));
+    }
+    @Test void concurrentRefundsCannotOverRefund() throws Exception {
+        Long id=expense("60"); var result=race(()->refunds.createRefund(user,id,refund("40")),()->refunds.createRefund(user,id,refund("40")));
+        assertEquals(1,result.stream().filter(x->Objects.equals(x,409)).count()); amount("80",money(bank)); amount("40",refundRepository.getTotalRefunded(id,user));
+    }
+    @Test void incomeCannotBeRefunded() {
+        Long id=transactions.createTransaction(user,payment(TransactionType.INCOME,"10",null,bank)); status(400,()->refunds.createRefund(user,id,refund("5"))); amount("110",money(bank));
+    }
+    @Test void accountRenameCannotOverwriteConcurrentBalance() throws Exception {
+        var locked=new CountDownLatch(1); var release=new CountDownLatch(1);
+        try(var pool=Executors.newFixedThreadPool(2)) {
+            var writer=pool.submit(()->tx.executeWithoutResult(s->{
+                Account a=em.find(Account.class,bank,LockModeType.PESSIMISTIC_WRITE); a.setBalance(new BigDecimal("75")); em.flush(); locked.countDown();
+                try {if(!release.await(5,TimeUnit.SECONDS)) throw new IllegalStateException("release timeout");}catch(InterruptedException e){throw new RuntimeException(e);}
+            }));
+            assertTrue(locked.await(5,TimeUnit.SECONDS));
+            var edit=pool.submit(()->{var r=new UpdateAccountRequest(); r.setName("Renamed"); accounts.updateAccount(user,bank,r);});
+            try {assertThrows(TimeoutException.class,()->edit.get(300,TimeUnit.MILLISECONDS));} finally {release.countDown();}
+            writer.get(5,TimeUnit.SECONDS); edit.get(5,TimeUnit.SECONDS);
+        }
+        amount("75",money(bank)); assertEquals("Renamed",accountRepository.findById(bank).orElseThrow().getName());
+    }
+    @Test void captureReplaySurvivesDatabaseTimestampPrecision() {
+        var at=Instant.now().minusSeconds(1).with(java.time.temporal.ChronoField.NANO_OF_SECOND,123456789);
+        var r=capture(UUID.randomUUID(),"3.21",null,at); var first=captures.createCapture(user,r);
+        var replay=captures.createCapture(user,r); assertFalse(replay.created()); assertEquals(first.response().id(),replay.response().id()); amount("100",money(bank));
+    }
+    @Test void changedCaptureReplayRejected() {
+        UUID key=UUID.randomUUID(); Instant at=Instant.now().minusSeconds(1); captures.createCapture(user,capture(key,"3",null,at));
+        status(409,()->captures.createCapture(user,capture(key,"4",null,at)));
+    }
+    @Test void concurrentCaptureRetryCreatesOneObservation() throws Exception {
+        var r=capture(UUID.randomUUID(),"7",null,Instant.now().minusSeconds(1));
+        var result=race(()->captures.createCapture(user,r).response().id(),()->captures.createCapture(user,r).response().id());
+        assertEquals(result.get(0),result.get(1)); assertEquals(1,captures.listCaptures(user,null,0,100).totalElements()); amount("100",money(bank));
+    }
+    @Test void concurrentConfirmationDebitsOnlyOnce() throws Exception {
+        Long id=capture("9",null); var result=race(()->reviews.review(user,confirm(id,false)).id(),()->reviews.review(user,confirm(id,false)).id());
+        assertEquals(1,result.stream().filter(x->Objects.equals(x,409)).count()); amount("91",money(bank)); assertEquals(1,transactions.getUserTransactions(user).size());
+    }
+    @Test void duplicateReferenceCannotBeConfirmedEvenWithOverride() {
+        Long a=capture("9","ABC123"); reviews.review(user,confirm(a,false)); Long b=capture("9","abc123");
+        assertEquals(UpiCaptureStatus.POSSIBLE_DUPLICATE,captures.getCapture(user,b).status()); status(409,()->reviews.review(user,confirm(b,true))); amount("91",money(bank));
+    }
+    @Test void possibleDuplicateRequiresExplicitOverride() {
+        capture("9",null); Long b=capture("9",null); status(409,()->reviews.review(user,confirm(b,false))); reviews.review(user,confirm(b,true)); amount("91",money(bank));
+    }
+    @Test void linkExistingDoesNotChangeBalanceAndIsUnique() {
+        Long id=expense("10"); Long a=capture("10",null); Long b=capture("10",null);
+        reviews.review(user,new UpiReviewRequest(a,UpiReviewAction.LINK_EXISTING,null,null,id,null,false));
+        status(409,()->reviews.review(user,new UpiReviewRequest(b,UpiReviewAction.LINK_EXISTING,null,null,id,null,false))); amount("90",money(bank));
+    }
+    @Test void batchFailureRollsBackEveryReviewAndBalance() {
+        Long a=capture("10",null), b=capture("200",null);
+        status(409,()->reviews.reviewBatch(user,new UpiBatchReviewRequest(List.of(confirm(a,false),confirm(b,false)))));
+        assertEquals(UpiCaptureStatus.PENDING_REVIEW,captures.getCapture(user,a).status()); amount("100",money(bank)); assertTrue(transactions.getUserTransactions(user).isEmpty());
+    }
+    @Test void batchRejectsRepeatedIdsAndCrossUserCapture() {
+        Long a=capture("10",null); status(400,()->reviews.reviewBatch(user,new UpiBatchReviewRequest(List.of(confirm(a,false),confirm(a,false)))));
+        status(404,()->reviews.review(other,confirm(a,false))); status(404,()->captures.getCapture(other,a)); amount("100",money(bank));
+    }
+    @Test void unknownDirectionRequiresDismissal() {
+        var r=new CreateUpiCaptureRequest(UUID.randomUUID(),UpiCaptureDirection.UNKNOWN,new BigDecimal("10"),null,"com.test.upi",null,Instant.now());
+        Long id=captures.createCapture(user,r).response().id(); status(409,()->reviews.review(user,confirm(id,false)));
+        var dismiss=new UpiReviewRequest(id,UpiReviewAction.DISMISS,null,null,null,null,false); reviews.review(user,dismiss); reviews.review(user,dismiss); amount("100",money(bank));
+    }
+    @Test void settlementReplaySurvivesTimestampPrecision() {
+        shared("100"); var r=settlement(UUID.randomUUID(),"20",Instant.now().minusSeconds(5).with(java.time.temporal.ChronoField.NANO_OF_SECOND,123456789));
+        var a=settlements.createSettlement(user,group,r); assertEquals(a.id(),settlements.createSettlement(user,group,r).id());
+    }
+    @Test void concurrentSettlementsCannotExceedDebt() throws Exception {
+        shared("100"); var result=race(()->settlements.createSettlement(user,group,settlement(UUID.randomUUID(),"40",null)).id(),()->settlements.createSettlement(user,group,settlement(UUID.randomUUID(),"40",null)).id());
+        assertEquals(1,result.stream().filter(x->Objects.equals(x,409)).count()); amount("10",balances.getGroupBalances(user,group).balances().getFirst().netBalance()); amount("100",money(bank));
+    }
+    @Test void concurrentSettlementRetryRecordsOnlyOnePayment() throws Exception {
+        shared("100"); var r=settlement(UUID.randomUUID(),"20",null); var result=race(()->settlements.createSettlement(user,group,r).id(),()->settlements.createSettlement(user,group,r).id());
+        assertEquals(result.get(0),result.get(1)); assertEquals(1,settlements.getSettlements(user,group).size());
+    }
+    @Test void settlementMismatchAndVoidedReplayConflict() {
+        shared("100"); UUID key=UUID.randomUUID(); var a=settlements.createSettlement(user,group,settlement(key,"20",null));
+        status(409,()->settlements.createSettlement(user,group,settlement(key,"21",null))); settlements.voidSettlement(user,group,a.id()); status(409,()->settlements.createSettlement(user,group,settlement(key,"20",null)));
+    }
+    @Test void settlementPreventsExpenseVoidUntilReversed() {
+        var e=shared("100"); var s=settlements.createSettlement(user,group,settlement(UUID.randomUUID(),"20",null));
+        status(409,()->expenses.voidExpense(user,group,e.id())); settlements.voidSettlement(user,group,s.id()); expenses.voidExpense(user,group,e.id()); amount("0",balances.getGroupBalances(user,group).totalExpenses());
+    }
+    @Test void groupResourcesAreIsolated() {
+        var e=shared("100"); status(404,()->balances.getGroupBalances(other,group)); status(404,()->expenses.getExpense(other,group,e.id())); status(404,()->settlements.createSettlement(other,group,settlement(UUID.randomUUID(),"10",null)));
+    }
+    @Test void equalSplitRemainderConservesEveryPaisa() {
+        var e=shared("0.03"); amount("0.03",e.splits().stream().map(SharedExpenseSplitResponse::amount).reduce(BigDecimal.ZERO,BigDecimal::add));
+        amount("0",balances.getGroupBalances(user,group).balances().stream().map(GroupBalanceResponse.ParticipantBalance::netBalance).reduce(BigDecimal.ZERO,BigDecimal::add));
+    }
+
+    @Test void concurrentTransactionRetryDebitsOnce() throws Exception {
+        var r=payment(TransactionType.EXPENSE,"15",bank,null); r.setClientRequestId(UUID.randomUUID());
+        var result=race(()->transactions.createTransaction(user,r),()->transactions.createTransaction(user,r));
+        assertEquals(result.get(0),result.get(1)); amount("85",money(bank)); assertEquals(1,transactions.getUserTransactions(user).size());
+    }
+    @Test void transactionKeyRejectsDifferentPayloadButSurvivesMetadataEdit() {
+        var r=payment(TransactionType.EXPENSE,"15",bank,null); r.setClientRequestId(UUID.randomUUID());
+        Long id=transactions.createTransaction(user,r);
+        var edit=new UpdateTransactionRequest(); edit.setDescription("Edited later"); transactions.updateTransaction(user,id,edit);
+        assertEquals(id,transactions.createTransaction(user,r));
+        r.setAmount(new BigDecimal("16")); status(409,()->transactions.createTransaction(user,r)); amount("85",money(bank));
+    }
+    @Test void failedRequestDoesNotConsumeIdempotencyKey() {
+        var r=payment(TransactionType.EXPENSE,"101",bank,null); r.setClientRequestId(UUID.randomUUID());
+        status(409,()->transactions.createTransaction(user,r));
+        transactions.createTransaction(user,payment(TransactionType.INCOME,"10",null,bank));
+        transactions.createTransaction(user,r); amount("9",money(bank));
+    }
+    @Test void concurrentRefundRetryCreditsOnce() throws Exception {
+        Long id=expense("60"); var r=refund("20"); r.setClientRequestId(UUID.randomUUID());
+        var result=race(()->refunds.createRefund(user,id,r),()->refunds.createRefund(user,id,r));
+        assertEquals(result.get(0),result.get(1)); amount("60",money(bank)); amount("20",refundRepository.getTotalRefunded(id,user));
+    }
+    @Test void refundKeyCannotBeReusedForAnotherExpenseOrAmount() {
+        Long a=expense("20"),b=expense("20");var r=refund("5");r.setClientRequestId(UUID.randomUUID());
+        Long id=refunds.createRefund(user,a,r); assertEquals(id,refunds.createRefund(user,a,r));
+        status(409,()->refunds.createRefund(user,b,r));r.setAmount(new BigDecimal("6"));status(409,()->refunds.createRefund(user,a,r));amount("65",money(bank));
+    }
+    @Test void requestKeysAreScopedToUser() {
+        UUID key=UUID.randomUUID();var a=payment(TransactionType.INCOME,"1",null,bank);a.setClientRequestId(key);
+        var b=payment(TransactionType.INCOME,"1",null,foreignAccount);b.setClientRequestId(key);
+        assertNotEquals(transactions.createTransaction(user,a),transactions.createTransaction(other,b));amount("101",money(bank));amount("101",money(foreignAccount));
+    }
+    @Test void archivedAccountCannotReceiveOrSpend() {
+        tx.executeWithoutResult(s->{Account a=em.find(Account.class,bank);a.setArchived(true);});
+        status(409,()->expense("10"));status(409,()->transactions.createTransaction(user,payment(TransactionType.INCOME,"1",null,bank)));amount("100",money(bank));
+    }
+    @Test void balanceOverflowReturnsConflictAndRollsBackTransfer() {
+        tx.executeWithoutResult(s->em.find(Account.class,wallet).setBalance(new BigDecimal("99999999999999999.99")));
+        status(409,()->transactions.createTransaction(user,payment(TransactionType.TRANSFER,"1",bank,wallet)));amount("100",money(bank));amount("99999999999999999.99",money(wallet));assertTrue(transactions.getUserTransactions(user).isEmpty());
+    }
+    @Test void concurrentExpenseVoidAndSettlementHaveOneWinner() throws Exception {
+        var e=shared("100");var result=race(()->{expenses.voidExpense(user,group,e.id());return "void";},()->settlements.createSettlement(user,group,settlement(UUID.randomUUID(),"50",null)).id());
+        assertEquals(1,result.stream().filter(x->Objects.equals(x,409)).count());
+        amount("0",balances.getGroupBalances(user,group).balances().stream().map(GroupBalanceResponse.ParticipantBalance::netBalance).reduce(BigDecimal.ZERO,BigDecimal::add));
+    }
+    @Test void concurrentDuplicateReferencesConfirmOnlyOnce() throws Exception {
+        Long a=capture("10","SAME"), b=capture("10","SAME");
+        var result=race(()->reviews.review(user,confirm(a,true)).id(),()->reviews.review(user,confirm(b,true)).id());
+        assertEquals(1,result.stream().filter(x->Objects.equals(x,409)).count());amount("90",money(bank));
+    }
+    @Test void crossUserCategoryIsRejectedWithoutBalanceChange() {
+        Long category=tx.execute(s->{Category c=new Category();c.setUser(em.getReference(User.class,other));c.setName("Foreign");c.setType(TransactionType.EXPENSE);em.persist(c);return c.getId();});
+        var r=payment(TransactionType.EXPENSE,"5",bank,null);r.setCategoryId(category);status(404,()->transactions.createTransaction(user,r));amount("100",money(bank));
+    }
+}
