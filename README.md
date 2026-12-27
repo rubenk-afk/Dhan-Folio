@@ -1,5 +1,7 @@
 # Dhan Folio · Lesson 11
 
+The Android Pay tab now has a guarded external UPI handoff. [Follow the cancel-only payment walkthrough](learning/12-upi-handoff.md).
+
 Light, Dark and System appearance are now available in Profile → Settings. [Follow the appearance walkthrough](learning/appearance.md).
 
 Static Expo web hosting is prepared, with no cloud deployment performed. [Read the Amplify Hosting setup, costs and approval scope](deployment/AMPLIFY_HOSTING.md).

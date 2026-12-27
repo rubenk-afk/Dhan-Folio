@@ -1,3 +1,4 @@
+import PayHandoff from './PayHandoff';
 import React, {useState, useRef, useEffect} from 'react';
 import {View, ScrollView, KeyboardAvoidingView, Platform, AppState, StyleSheet} from 'react-native';
 import {Text,TextInput,useTheme} from './ui';
@@ -464,6 +465,7 @@ export default function Connected({practice}) {
         <Button label="Shared expenses" style={s.link} disabled={busy} onPress={()=>openSection('Groups')}><Text style={s.linkText}>Shared expenses</Text></Button>
       </> : !management && tab==='Pay' ? <>
         <Text style={s.heading}>Pay and review</Text>
+        <PayHandoff token={token} currency={currency} onReview={()=>setManagement('UPI')}/>
         <Text style={s.muted}>Review detected UPI payments before adding them to your ledger.</Text>
         <Button label="UPI review" style={s.primary} disabled={busy} onPress={()=>setManagement('UPI')}><Text style={s.primaryText}>UPI review</Text></Button>
         <Button label="Record a transfer" style={s.link} onPress={()=>start('TRANSFER')}><Text style={s.linkText}>Record a transfer</Text></Button>

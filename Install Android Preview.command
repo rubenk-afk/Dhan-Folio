@@ -3,7 +3,7 @@ set -eu
 cd "${0:A:h}"
 project=$PWD
 workspace="$project/../../work"
-apk="$project/../Dhan-Folio-Android-Appearance-Preview.apk"
+apk="$project/../Dhan-Folio-Android-UPI-Handoff-Preview.apk"
 if [[ -x "$workspace/android-sdk/platform-tools/adb" ]]; then
   adb="$workspace/android-sdk/platform-tools/adb"
 else
