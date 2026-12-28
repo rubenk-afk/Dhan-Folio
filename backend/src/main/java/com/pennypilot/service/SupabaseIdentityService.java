@@ -3,6 +3,7 @@ package com.pennypilot.service;
 import com.pennypilot.entity.User;
 import com.pennypilot.repository.UserRepository;
 import com.pennypilot.security.JwtService;
+import com.pennypilot.security.LoginMfa;
 import com.pennypilot.service.SupabaseAuthClient.Identity;
 import jakarta.persistence.EntityManager;
 import jakarta.persistence.LockModeType;
@@ -16,18 +17,22 @@ import org.springframework.web.server.ResponseStatusException;
 public class SupabaseIdentityService {
     private final UserRepository users;
     private final JwtService jwt;
+    private final LoginMfa mfa;
     private final EntityManager entities;
 
-    public SupabaseIdentityService(UserRepository users, JwtService jwt, EntityManager entities) {
+    public SupabaseIdentityService(UserRepository users, JwtService jwt, EntityManager entities,LoginMfa mfa) {
         this.users = users;
         this.jwt = jwt;
+        this.mfa=mfa;
         this.entities = entities;
     }
 
     // Verify with Supabase before opening a MySQL transaction.
     @Transactional
     public Map<String, String> signIn(Identity identity, boolean codeVerified) {
-        return Map.of("accessToken", jwt.generateToken(resolve(identity, codeVerified)), "tokenType", "Bearer");
+        long user=resolve(identity, codeVerified);
+        var challenge=mfa.begin(user,"legacy");
+        return challenge==null?Map.of("accessToken", jwt.generateToken(user), "tokenType", "Bearer"):challenge;
     }
 
     @Transactional

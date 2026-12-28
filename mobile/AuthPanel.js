@@ -85,13 +85,20 @@ export default function AuthPanel({practice,complete,notice}) {
   const [name,setName] = useState('');
   const [password,setPassword] = useState('');
   const [checking,setChecking] = useState(false);
+  const [mfaToken,setMfaToken] = useState('');
+  const [mfaCode,setMfaCode] = useState('');
+  const [mfaLegacyEmail,setMfaLegacyEmail] = useState('');
   const [error,setError] = useState(notice);
   const [busy,setBusy] = useState(false);
   const lock=useRef(false);
   const [heading,detail,cta]=modes[mode];
 
   function change(next) {
-    setChecking(false); setMode(next); setPassword(''); setError('');
+    setChecking(false); setMfaToken(''); setMfaCode(''); setMode(next); setPassword(''); setError('');
+  }
+  async function authenticated(session,legacyEmail='') {
+    if(session.requiresAuthenticator){setMfaToken(session.mfaToken);setMfaLegacyEmail(legacyEmail);setChecking(false);return;}
+    return complete(session,legacyEmail);
   }
   async function run(action) {
     if (lock.current) return false;
@@ -116,13 +123,25 @@ export default function AuthPanel({practice,complete,notice}) {
       const session = await (mode==='legacy'?api.login:api.signIn)(address,password);
       setPassword('');
       if(session.requiresCode){setChecking(true);return;}
-      return complete(session,mode==='legacy' && !legacyLesson ? address : '');
+      return authenticated(session,mode==='legacy' && !legacyLesson ? address : '');
     }
     setEmail(address); setPassword(''); setChecking(true);
   }
 
+  if(mfaToken) return <>
+    <Text style={s.heading}>Verify your authenticator</Text>
+    <Text style={s.muted}>Enter the current six-digit code or one unused recovery code. No account session is opened until this succeeds.</Text>
+    <Field label="Authenticator or recovery code" value={mfaCode} onChangeText={setMfaCode}
+      editable={!busy} maxLength={32} autoComplete="one-time-code" secureTextEntry/>
+    {!!error && <Text accessibilityRole="alert" style={s.warning}>{error}</Text>}
+    <Button label="Complete sign-in" style={s.primary} disabled={busy||!(mfaCode.length===6||mfaCode.length===32)}
+      onPress={()=>run(async()=>{await complete(await api.completeMfa(mfaToken,mfaCode),mfaLegacyEmail);setMfaToken('');setMfaCode('');})}>
+      <Text style={s.primaryText}>{busy?'Please wait…':'Complete sign-in'}</Text></Button>
+    <Switch title="Cancel sign-in" disabled={busy} action={()=>change(mode)}/>
+  </>;
+
   if (checking) return <CodeForm {...{email,busy,error}} cancel={()=>change(mode)}
-    submit={code=>run(async()=>{if(mode==='recover'){await api.request('auth/supabase/reset',null,{email:email.trim(),code,password});change('password');setError('Password updated. Sign in again.');return;}await complete(await api.verify(email,code),'');})}
+    submit={code=>run(async()=>{if(mode==='recover'){await api.request('auth/supabase/reset',null,{email:email.trim(),code,password});change('password');setError('Password updated. Sign in again.');return;}await authenticated(await api.verify(email,code),'');})}
     resend={()=>run(()=>mode==='recover'?api.request('auth/supabase/recover',null,{email:email.trim()}):mode==='signup'?api.resend(email):api.sendOtp(email))}/>;
 
   return <>

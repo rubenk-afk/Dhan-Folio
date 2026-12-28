@@ -2,6 +2,7 @@ package com.pennypilot.controller;
 
 import com.pennypilot.dto.RegisterRequest;
 import com.pennypilot.security.JwtService;
+import com.pennypilot.security.LoginMfa;
 import com.pennypilot.service.TwilioVerification;
 import com.pennypilot.service.UserService;
 import jakarta.servlet.http.HttpServletRequest;
@@ -28,11 +29,13 @@ public class VerificationController {
     private final TwilioVerification verification;
     private final UserService users;
     private final JwtService jwt;
+    private final LoginMfa mfa;
 
-    public VerificationController(TwilioVerification verification, UserService users, JwtService jwt) {
+    public VerificationController(TwilioVerification verification, UserService users, JwtService jwt,LoginMfa mfa) {
         this.verification = verification;
         this.users = users;
         this.jwt = jwt;
+        this.mfa=mfa;
     }
 
     @PostMapping("/start")
@@ -86,7 +89,8 @@ public class VerificationController {
     }
 
     private Map<String, String> session(Long userId) {
-        return Map.of("accessToken", jwt.generateToken(userId), "tokenType", "Bearer");
+        var challenge=mfa.begin(userId,"legacy");
+        return challenge==null?Map.of("accessToken", jwt.generateToken(userId), "tokenType", "Bearer"):challenge;
     }
 
     record Start(

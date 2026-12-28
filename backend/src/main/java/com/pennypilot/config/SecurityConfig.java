@@ -44,7 +44,7 @@ public class SecurityConfig {
             var routes = new UrlBasedCorsConfigurationSource();
             for (String path : List.of("/api/auth/login", "/api/auth/logout", "/api/dashboard",
                     "/api/accounts", "/api/accounts/**", "/api/categories", "/api/categories/*", "/api/budgets", "/api/budgets/*", "/api/analytics/report", "/api/friends", "/api/groups", "/api/groups/**", "/api/upi/**", "/api/recurring", "/api/recurring/**", "/api/transactions", "/api/transactions/**", "/api/auth/supabase/**",
-                    "/api/profile", "/api/profile/**", "/api/auth/refresh", "/api/auth/forget")) {
+                    "/api/profile", "/api/profile/**", "/api/security/**", "/api/auth/mfa", "/api/auth/refresh", "/api/auth/forget")) {
                 routes.registerCorsConfiguration(path, cors);
             }
             http.cors(c -> c.configurationSource(routes));
@@ -81,6 +81,7 @@ public class SecurityConfig {
                                 HttpMethod.POST,
                                 "/api/users",
                                 "/api/auth/login",
+                                "/api/auth/mfa",
                                 "/api/auth/refresh",
                                 "/api/auth/forget",
                                 "/api/auth/supabase/recover",

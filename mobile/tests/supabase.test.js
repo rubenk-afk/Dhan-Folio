@@ -39,3 +39,12 @@ test('OTP failure, throttling and provider downtime have actionable feedback', a
   status=503;
   await assert.rejects(api.signIn('name@example.invalid','sample'),/unavailable/);
 });
+
+test('authenticator completion sends the opaque challenge and code without an access token',async t=>{
+  const fn=t.mock.method(globalThis,'fetch',async()=>({ok:true,status:200,json:async()=>({accessToken:'demo'})}));
+  await api.completeMfa('opaque-test-challenge',' 001234 ');
+  const [url,req]=fn.mock.calls[0].arguments;
+  assert.ok(url.endsWith('/api/auth/mfa'));
+  assert.deepEqual(JSON.parse(req.body),{mfaToken:'opaque-test-challenge',code:'001234'});
+  assert.equal(req.headers.Authorization,undefined);
+});

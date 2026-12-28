@@ -30,12 +30,20 @@ public class JwtService {
     }
 
     public String generateToken(Long userId) {
+        return generateToken(userId,false);
+    }
+
+    public String generateVerifiedToken(Long userId) {
+        return generateToken(userId,true);
+    }
+
+    private String generateToken(Long userId, boolean mfaVerified) {
 
         Instant now = Instant.now();
 
         UUID sessionId = UUID.randomUUID();
         Instant expiry = now.plus(Duration.ofMinutes(15));
-        sessions.open(userId, sessionId, now, expiry);
+        sessions.open(userId, sessionId, now, expiry, mfaVerified);
         return accessToken(userId, sessionId, now, expiry);
     }
 

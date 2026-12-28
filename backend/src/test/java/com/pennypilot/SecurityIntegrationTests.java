@@ -76,7 +76,7 @@ class SecurityIntegrationTests extends MySqlIntegrationTest {
         String basic=Base64.getEncoder().encodeToString((owner.getEmail()+":Test-only-Password1!").getBytes());
         assertEquals(401,call("GET","/api/accounts","Basic "+basic,null).statusCode());
     }
-    private static String authenticatorCode(String secret) throws Exception {
+    static String authenticatorCode(String secret) throws Exception {
         String alphabet="ABCDEFGHIJKLMNOPQRSTUVWXYZ234567";byte[] decoded=new byte[20];int buffer=0,bits=0,index=0;
         for(char ch:secret.toCharArray()){buffer=(buffer<<5)|alphabet.indexOf(ch);bits+=5;
             if(bits>=8){decoded[index++]=(byte)(buffer>>(bits-8));bits-=8;}}
@@ -116,6 +116,28 @@ class SecurityIntegrationTests extends MySqlIntegrationTest {
         assertEquals(200,confirmed.statusCode());String recovery=body(confirmed).get("recoveryCodes").get(0).asText();
         for(int i=0;i<5;i++)assertEquals(403,call("POST","/api/security/totp/verify",bearer(token),"{\"code\":\"00000000\"}").statusCode());
         assertEquals(403,call("POST","/api/security/totp/verify",bearer(token),"{\"code\":\""+recovery+"\"}").statusCode());
+    }
+    @Test void enrolledLoginRequiresOneTimeMfaBeforeAnySession() throws Exception {
+        String oldOtherDevice=jwt.generateToken(owner.getId());
+        String password="{\"password\":\"Test-only-Password1!\"}";
+        assertEquals(200,call("POST","/api/security/reauth",bearer(token),password).statusCode());
+        String secret=body(call("POST","/api/security/totp/start",bearer(token),"{}")).get("secret").asText();
+        var enrolled=call("POST","/api/security/totp/confirm",bearer(token),"{\"code\":\""+authenticatorCode(secret)+"\"}");
+        assertEquals(200,enrolled.statusCode());
+        assertEquals(401,call("GET","/api/auth/me",bearer(oldOtherDevice),null).statusCode());
+        String recovery=body(enrolled).get("recoveryCodes").get(0).asText();
+        String login=json.writeValueAsString(Map.of("email",owner.getEmail(),"password","Test-only-Password1!"));
+        var challenge=call("POST","/api/auth/login",null,login);
+        assertEquals(200,challenge.statusCode());assertFalse(challenge.body().contains("accessToken"));
+        String mfaToken=body(challenge).get("mfaToken").asText();
+        assertEquals(401,call("GET","/api/auth/me",bearer(mfaToken),null).statusCode());
+        assertThrows(org.springframework.web.server.ResponseStatusException.class,()->jwt.generateToken(owner.getId()));
+        assertEquals(403,call("POST","/api/auth/mfa",null,"{\"mfaToken\":\""+mfaToken+"\",\"code\":\"00000000\"}").statusCode());
+        var completed=call("POST","/api/auth/mfa",null,"{\"mfaToken\":\""+mfaToken+"\",\"code\":\""+recovery+"\"}");
+        assertEquals(200,completed.statusCode());String access=body(completed).get("accessToken").asText();
+        assertEquals(200,call("GET","/api/auth/me",bearer(access),null).statusCode());
+        assertEquals(403,call("POST","/api/auth/mfa",null,"{\"mfaToken\":\""+mfaToken+"\",\"code\":\""+recovery+"\"}").statusCode());
+        assertEquals(200,call("POST","/api/auth/login",null,json.writeValueAsString(Map.of("email",other.getEmail(),"password","Test-only-Password1!"))).statusCode());
     }
     @Test void httpOwnershipCannotBeOverriddenByBodyOrQuery() throws Exception {
         var list=call("GET","/api/accounts?userId="+owner.getId(),bearer(otherToken),null);assertEquals(200,list.statusCode());assertEquals(0,body(list).size());

@@ -153,6 +153,8 @@ public class AuthenticatorService {
         jdbc.sql("UPDATE user_authenticators SET secret_cipher=pending_cipher,pending_cipher=NULL,enabled=1,last_counter=:counter,failed_attempts=0,blocked_until=0 WHERE user_id=:user")
                 .param("counter",matched).param("user",user).update();
         jdbc.sql("UPDATE auth_sessions SET recent_auth_until=0 WHERE user_id=:user").param("user",user).update();
+        jdbc.sql("DELETE FROM auth_sessions WHERE user_id=:user AND id<>:current")
+                .param("user",user).param("current",session.toString()).update();
         List<String> codes=new ArrayList<>();for(int i=0;i<8;i++){byte[] bytes=new byte[16];random.nextBytes(bytes);
             String recovery=java.util.HexFormat.of().formatHex(bytes).toUpperCase();codes.add(recovery);
             jdbc.sql("INSERT INTO authenticator_recovery_codes(user_id,code_hash) VALUES(:user,:hash)")
@@ -172,6 +174,19 @@ public class AuthenticatorService {
         jdbc.sql("UPDATE user_authenticators SET last_counter=:counter,failed_attempts=0,blocked_until=0 WHERE user_id=:user")
                 .param("counter",matched<0?state.lastCounter():matched).param("user",user).update();
         markRecent(user,session);event(user,session,recovery?"RECOVERY_USED":"TOTP_VERIFIED");return true;
+    }
+    @Transactional
+    public boolean verifyLogin(long user,String code){configured();lockUser(user);State state=state(user);
+        if(!state.enabled() || state.blockedUntil()>Instant.now().getEpochSecond())return false;
+        long matched=counter(decrypt(state.secret()),code,Instant.now().getEpochSecond()/30,state.lastCounter());
+        boolean recovery=false;
+        if(matched<0 && code!=null && code.matches("[0-9A-Fa-f]{32}"))
+            recovery=jdbc.sql("DELETE FROM authenticator_recovery_codes WHERE user_id=:user AND code_hash=:hash")
+                    .param("user",user).param("hash",digest(user,code.toUpperCase())).update()==1;
+        if(matched<0 && !recovery){failed(user,state);event(user,null,"LOGIN_MFA_FAILED");return false;}
+        jdbc.sql("UPDATE user_authenticators SET last_counter=:counter,failed_attempts=0,blocked_until=0 WHERE user_id=:user")
+                .param("counter",matched<0?state.lastCounter():matched).param("user",user).update();
+        event(user,null,recovery?"LOGIN_RECOVERY_USED":"LOGIN_MFA_VERIFIED");return true;
     }
     @Transactional
     public void disable(long user,UUID session){requireRecent(user,session);lockUser(user);

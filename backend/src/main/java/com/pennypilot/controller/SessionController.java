@@ -39,6 +39,10 @@ public class SessionController {
     Map<String,String> issue(long user, String client, HttpServletResponse response) {
         return deliver(sessions.issue(user, client), client, response);
     }
+    Map<String,String> issueVerified(long user, String client, HttpServletResponse response) {
+        check(client);
+        return deliver(sessions.issueVerified(user, client), client, response);
+    }
 
     private Map<String,String> deliver(Grant grant, String client, HttpServletResponse response) {
         if (grant == null) throw new ResponseStatusException(HttpStatus.UNAUTHORIZED);

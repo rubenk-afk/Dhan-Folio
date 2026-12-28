@@ -18,6 +18,14 @@ public class AuthSessions {
     public record Session(String id, Instant issuedAt, Instant expiresAt, boolean current, String deviceLabel, Instant lastUsedAt) {}
 
     void open(long userId, UUID id, Instant issuedAt, Instant expiresAt) {
+        open(userId,id,issuedAt,expiresAt,false);
+    }
+
+    void open(long userId, UUID id, Instant issuedAt, Instant expiresAt, boolean mfaVerified) {
+        if (!mfaVerified && jdbc.sql("SELECT user_id FROM user_authenticators WHERE user_id=:user AND enabled=1")
+                .param("user",userId).query(Long.class).optional().isPresent())
+            throw new org.springframework.web.server.ResponseStatusException(
+                    org.springframework.http.HttpStatus.FORBIDDEN,"Authenticator challenge required");
         var expired = jdbc.sql("SELECT id FROM auth_sessions WHERE expires_at <= :now ORDER BY expires_at, id LIMIT 100")
                 .param("now", issuedAt.getEpochSecond()).query(String.class).list();
         if (!expired.isEmpty()) jdbc.sql("DELETE FROM auth_sessions WHERE id IN (:expired)").param("expired", expired).update();

@@ -10,6 +10,7 @@ import jakarta.validation.constraints.Pattern;
 import jakarta.validation.constraints.Size;
 import java.util.Map;
 import com.pennypilot.security.AuthSessions;
+import com.pennypilot.security.LoginMfa;
 import jakarta.servlet.http.HttpServletResponse;
 import org.springframework.http.HttpStatus;
 import org.springframework.security.core.Authentication;
@@ -22,12 +23,14 @@ public class SupabaseAuthController {
 
     private final SessionController devices;
     private final AuthSessions sessions;
+    private final LoginMfa mfa;
 
     public SupabaseAuthController(SupabaseAuthClient auth, SupabaseIdentityService identities,
-                                  SessionController devices, AuthSessions sessions) {
+                                  SessionController devices, AuthSessions sessions,LoginMfa mfa) {
         this.devices = devices;
         this.sessions = sessions;
         this.auth = auth;
+        this.mfa=mfa;
         this.identities = identities;
     }
 
@@ -66,7 +69,9 @@ public class SupabaseAuthController {
         if (devices.enabled) devices.check(client);
         var identity = auth.verify(UserService.normalizeEmail(input.email()), input.code());
         if (!devices.enabled) return identities.signIn(identity, true);
-        return devices.issue(identities.resolve(identity, true), client, response);
+        long user=identities.resolve(identity, true);
+        var challenge=mfa.begin(user,client);
+        return challenge==null?devices.issue(user, client, response):challenge;
     }
 
     @PostMapping("/api/auth/supabase/login")

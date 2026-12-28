@@ -45,6 +45,7 @@ async function raw(path, token, data, method) {
         403: 'Verification failed, expired, or is temporarily blocked. Check your code and try again later.',
         503: 'Authenticator setup is unavailable. Restart the local lesson server and try again.'
       });
+      if(path==='auth/mfa') messages[403]='Authenticator code or recovery code is invalid, expired, or temporarily blocked.';
       throw new ApiError(response.status, messages[response.status] || 'The server could not complete this request.');
     }
     return response.status === 204 ? null : await response.json();
@@ -99,7 +100,8 @@ const signIn = (email,password) => request('auth/supabase/login',null,{email:ema
 const sendOtp = email => request('auth/supabase/otp',null,{email:email.trim()});
 const resend = email => request('auth/supabase/resend',null,{email:email.trim()});
 const verify = (email,code) => request('auth/supabase/verify',null,{email:email.trim(),code});
+const completeMfa = (mfaToken,code) => request('auth/mfa',null,{mfaToken,code:code.trim()});
 const startLink = token => request('profile/supabase/start',token,{});
 const link = (token,code) => request('profile/supabase/link',token,{code});
 
-module.exports = {request,restore,accept,forget,login, logout, dashboard, createAccount, record, signup, signIn, sendOtp, resend, verify, startLink, link};
+module.exports = {request,restore,accept,forget,login, logout, dashboard, createAccount, record, signup, signIn, sendOtp, resend, verify, completeMfa, startLink, link};

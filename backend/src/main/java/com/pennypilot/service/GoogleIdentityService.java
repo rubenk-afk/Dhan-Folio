@@ -7,6 +7,7 @@ import com.google.api.client.json.gson.GsonFactory;
 import com.pennypilot.entity.User;
 import com.pennypilot.repository.UserRepository;
 import com.pennypilot.security.JwtService;
+import com.pennypilot.security.LoginMfa;
 import jakarta.persistence.EntityManager;
 import jakarta.persistence.LockModeType;
 import org.springframework.beans.factory.annotation.Value;
@@ -28,14 +29,16 @@ public class GoogleIdentityService {
     private final GoogleIdTokenVerifier verifier;
     private final UserRepository users;
     private final JwtService jwt;
+    private final LoginMfa mfa;
     private final JdbcClient jdbc;
     private final EntityManager entityManager;
 
     public GoogleIdentityService(@Value("${app.google.client-id:}") String clientId, UserRepository users,
-                                 JwtService jwt, JdbcClient jdbc, EntityManager entityManager)
+                                 JwtService jwt, JdbcClient jdbc, EntityManager entityManager,LoginMfa mfa)
             throws GeneralSecurityException, IOException {
         this.users = users;
         this.jwt = jwt;
+        this.mfa=mfa;
         this.jdbc = jdbc;
         this.entityManager = entityManager;
         this.verifier = clientId.isBlank() ? null : new GoogleIdTokenVerifier.Builder(
@@ -82,7 +85,8 @@ public class GoogleIdentityService {
             created.setGoogleSubject(assertion.subject());
             return users.saveAndFlush(created);
         });
-        return Map.of("accessToken", jwt.generateToken(user.getId()), "tokenType", "Bearer", "email", user.getEmail());
+        var challenge=mfa.begin(user.getId(),"legacy");
+        return challenge==null?Map.of("accessToken", jwt.generateToken(user.getId()), "tokenType", "Bearer", "email", user.getEmail()):challenge;
     }
 
     @Transactional

@@ -39,10 +39,19 @@ public class PersistentSessions {
 
     @Transactional
     public Grant issue(long user, String client) {
+        return issue(user,client,false);
+    }
+
+    @Transactional
+    public Grant issueVerified(long user, String client) {
+        return issue(user,client,true);
+    }
+
+    private Grant issue(long user, String client, boolean mfaVerified) {
         Instant now = Instant.now();
         Instant limit = now.plus(Duration.ofDays(30));
         UUID id = UUID.randomUUID();
-        sessions.open(user, id, now, limit);
+        sessions.open(user, id, now, limit, mfaVerified);
         return rotate(new Device(id, user, limit.getEpochSecond()), client, now);
     }
 

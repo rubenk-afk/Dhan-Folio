@@ -4,6 +4,7 @@ package com.pennypilot.controller;
 import com.pennypilot.dto.LoginRequest;
 import com.pennypilot.security.JwtService;
 import com.pennypilot.security.AuthSessions;
+import com.pennypilot.security.LoginMfa;
 import org.springframework.transaction.annotation.Transactional;
 import com.pennypilot.service.UserService;
 import jakarta.validation.Valid;
@@ -21,14 +22,16 @@ public class AuthController {
     private final UserService userService;
     private final JwtService jwtService;
     private final AuthSessions sessions;
+    private final LoginMfa mfa;
 
     public AuthController(
             UserService userService,
-            JwtService jwtService, AuthSessions sessions) {
+            JwtService jwtService, AuthSessions sessions,LoginMfa mfa) {
 
         this.userService = userService;
         this.jwtService = jwtService;
         this.sessions = sessions;
+        this.mfa=mfa;
     }
 
     @Transactional
@@ -37,6 +40,9 @@ public class AuthController {
             @Valid @RequestBody LoginRequest request) {
 
         Long userId = userService.verifyLogin(request);
+
+        var challenge=mfa.begin(userId,"legacy");
+        if(challenge!=null)return ResponseEntity.ok(challenge);
 
         String token = jwtService.generateToken(userId);
 
