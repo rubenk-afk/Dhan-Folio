@@ -222,6 +222,63 @@ class SecurityIntegrationTests extends MySqlIntegrationTest {
                 ()->encryptedBackups.preview(owner.getId(),passphrase,oversized)).getStatusCode().value());
         assertEquals(0,new java.math.BigDecimal("100").compareTo(accounts.findById(account).orElseThrow().getBalance()));
     }
+    @Test void encryptedCoreLedgerRestoresOnlyAfterPreviewIntoEmptyFixtureAndReplayIsSafe() throws Exception {
+        String passphrase="fictional restore phrase 123";
+        jdbc.sql("UPDATE accounts SET opening_balance=100,created_at=UTC_TIMESTAMP(6) WHERE id=:id")
+                .param("id",account).update();
+        jdbc.sql("INSERT INTO categories(archived,name,type,user_id) VALUES(0,'Fictional groceries','EXPENSE',:user)")
+                .param("user",owner.getId()).update();
+        long category=jdbc.sql("SELECT id FROM categories WHERE user_id=:user AND name='Fictional groceries'")
+                .param("user",owner.getId()).query(Long.class).single();
+        var expense=call("POST","/api/transactions",bearer(token),json.writeValueAsString(Map.of(
+                "type","EXPENSE","amount","12.50","sourceAccountId",account,"categoryId",category,"description","Fictional purchase")));
+        assertEquals(201,expense.statusCode());long original=body(expense).get("id").asLong();
+        assertEquals(201,call("POST","/api/transactions/"+original+"/refunds",bearer(token),
+                "{\"amount\":\"2.50\",\"reason\":\"Fictional return\"}").statusCode());
+        jdbc.sql("INSERT INTO budgets(limit_amount,budget_month,budget_year,category_id,user_id) VALUES(50,12,2026,:category,:user)")
+                .param("category",category).param("user",owner.getId()).update();
+        assertEquals(200,call("POST","/api/security/reauth",bearer(token),
+                "{\"password\":\"Test-only-Password1!\"}").statusCode());
+        JsonNode backup=body(call("POST","/api/privacy/backup",bearer(token),
+                json.writeValueAsString(Map.of("passphrase",passphrase))));
+        String previewInput=json.writeValueAsString(Map.of("passphrase",passphrase,"backup",backup));
+        var occupied=body(call("POST","/api/privacy/backup/preview",bearer(token),previewInput));
+        assertFalse(occupied.get("restoreAvailable").asBoolean());
+        assertEquals(403,call("POST","/api/privacy/backup/preview",bearer(otherToken),previewInput).statusCode());
+        // This test uses a disposable account. Clear only its fixture rows to model a fresh empty ledger.
+        jdbc.sql("DELETE FROM refunds WHERE user_id=:user").param("user",owner.getId()).update();
+        jdbc.sql("DELETE FROM budgets WHERE user_id=:user").param("user",owner.getId()).update();
+        jdbc.sql("DELETE FROM transactions WHERE user_id=:user").param("user",owner.getId()).update();
+        jdbc.sql("DELETE FROM categories WHERE user_id=:user").param("user",owner.getId()).update();
+        jdbc.sql("DELETE FROM accounts WHERE user_id=:user").param("user",owner.getId()).update();
+        var preview=call("POST","/api/privacy/backup/preview",bearer(token),previewInput);
+        assertEquals(200,preview.statusCode(),preview.body());
+        JsonNode reviewed=body(preview);assertTrue(reviewed.get("restoreAvailable").asBoolean(),preview.body());
+        String restoreToken=reviewed.get("restoreToken").asText();
+        var input=Map.of("passphrase",passphrase,"backup",backup,"restoreToken",restoreToken,
+                "confirmation","RESTORE MY EMPTY LEDGER");
+        assertEquals(400,call("POST","/api/privacy/backup/restore",bearer(token),
+                json.writeValueAsString(Map.of("passphrase",passphrase,"backup",backup,"restoreToken",restoreToken,
+                        "confirmation","NO"))).statusCode());
+        assertEquals(200,call("POST","/api/security/reauth",bearer(otherToken),
+                "{\"password\":\"Test-only-Password1!\"}").statusCode());
+        assertEquals(409,call("POST","/api/privacy/backup/restore",bearer(otherToken),json.writeValueAsString(input)).statusCode());
+        jdbc.sql("INSERT INTO accounts(user_id,name,type,balance,opening_balance,currency,archived) VALUES(:user,'New fixture entry','BANK',0,0,'INR',0)")
+                .param("user",owner.getId()).update();
+        assertEquals(409,call("POST","/api/privacy/backup/restore",bearer(token),json.writeValueAsString(input)).statusCode());
+        assertEquals(0,jdbc.sql("SELECT COUNT(*) FROM transactions WHERE user_id=:user").param("user",owner.getId()).query(Integer.class).single());
+        jdbc.sql("DELETE FROM accounts WHERE user_id=:user").param("user",owner.getId()).update();
+        var restore=call("POST","/api/privacy/backup/restore",bearer(token),json.writeValueAsString(input));
+        assertEquals(200,restore.statusCode(),restore.body());assertEquals("RESTORED",body(restore).get("status").asText());
+        assertEquals(1,jdbc.sql("SELECT COUNT(*) FROM accounts WHERE user_id=:user").param("user",owner.getId()).query(Integer.class).single());
+        assertEquals(1,jdbc.sql("SELECT COUNT(*) FROM refunds WHERE user_id=:user").param("user",owner.getId()).query(Integer.class).single());
+        assertEquals(0,new java.math.BigDecimal("90.00").compareTo(jdbc.sql("SELECT balance FROM accounts WHERE user_id=:user")
+                .param("user",owner.getId()).query(java.math.BigDecimal.class).single()));
+        assertEquals("ALREADY_RESTORED",body(call("POST","/api/privacy/backup/restore",bearer(token),
+                json.writeValueAsString(input))).get("status").asText());
+        assertFalse(body(call("POST","/api/privacy/backup/preview",bearer(token),previewInput))
+                .get("restoreAvailable").asBoolean());
+    }
     @Test void httpOwnershipCannotBeOverriddenByBodyOrQuery() throws Exception {
         var list=call("GET","/api/accounts?userId="+owner.getId(),bearer(otherToken),null);assertEquals(200,list.statusCode());assertEquals(0,body(list).size());
         String input=json.writeValueAsString(Map.of("userId",owner.getId(),"type","EXPENSE","amount",10,"sourceAccountId",account));

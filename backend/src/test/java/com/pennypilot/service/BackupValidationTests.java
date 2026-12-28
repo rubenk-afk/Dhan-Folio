@@ -43,4 +43,35 @@ class BackupValidationTests {
         var receipt=fixture();rows(receipt,"receipts").add(Map.of("id",1));
         assertThrows(ResponseStatusException.class,()->validate(receipt));
     }
+    private Map<String,Object> core(){
+        var data=fixture();data.put("profile",Map.of("email","demo@example.invalid","ledger_currency","INR",
+                "name","Demo owner","reimbursement_mode","CASH_BASED","hide_balances",false));
+        rows(data,"accounts").add(new LinkedHashMap<>(Map.of("id",1,"name","Demo bank","type","BANK","archived",false,
+                "opening_balance","100.00","balance","90.00","currency","INR")));
+        rows(data,"categories").add(new LinkedHashMap<>(Map.of("id",2,"name","Food","type","EXPENSE","archived",false)));
+        rows(data,"transactions").add(new LinkedHashMap<>(Map.of("id",3,"type","EXPENSE","amount","12.50",
+                "source_account_id",1,"category_id",2,"payment_source","MANUAL","revision",0,
+                "occurred_at","2026-12-29T00:00:00Z","created_at","2026-12-29T00:00:00Z")));
+        rows(data,"refunds").add(new LinkedHashMap<>(Map.of("id",4,"original_transaction_id",3,"account_id",1,
+                "amount","2.50","created_at","2026-12-29T00:00:00Z")));
+        rows(data,"budgets").add(new LinkedHashMap<>(Map.of("id",5,"category_id",2,"limit_amount","50.00",
+                "planned_amount","0.00","budget_year",2026,"budget_month",12,"rollover_mode","NONE")));
+        return data;
+    }
+    private void restorable(Map<String,Object> data){BackupRestoreService.validateRestorable(json.readTree(json.writeValueAsString(data)));}
+    @Test void coreLedgerBalanceAndRelationsAreCheckedBeforeRestore(){
+        var valid=core();assertDoesNotThrow(()->restorable(valid));
+        var wrongBalance=core();rows(wrongBalance,"accounts").get(0).put("balance","100.00");
+        assertThrows(ResponseStatusException.class,()->restorable(wrongBalance));
+        var excessRefund=core();rows(excessRefund,"refunds").get(0).put("amount","13.00");
+        assertThrows(ResponseStatusException.class,()->restorable(excessRefund));
+        var wrongCurrency=core();rows(wrongCurrency,"accounts").get(0).put("currency","USD");
+        assertThrows(ResponseStatusException.class,()->restorable(wrongCurrency));
+        var wrongCategory=core();rows(wrongCategory,"categories").get(0).put("type","INCOME");
+        assertThrows(ResponseStatusException.class,()->restorable(wrongCategory));
+        var impossibleDate=core();rows(impossibleDate,"transactions").get(0).put("created_at","+10000-01-01T00:00:00Z");
+        assertThrows(ResponseStatusException.class,()->restorable(impossibleDate));
+        var unsupported=core();rows(unsupported,"friends").add(Map.of("id",10,"name","Fictional friend"));
+        assertThrows(ResponseStatusException.class,()->restorable(unsupported));
+    }
 }

@@ -3,6 +3,7 @@ package com.pennypilot.controller;
 import com.pennypilot.security.AuthenticatorService;
 import com.pennypilot.service.PrivacyExportService;
 import com.pennypilot.service.EncryptedBackupService;
+import com.pennypilot.service.BackupRestoreService;
 import jakarta.validation.Valid;
 import jakarta.validation.constraints.NotBlank;
 import java.time.LocalDate;
@@ -23,11 +24,14 @@ public class PrivacyController {
     private final AuthenticatorService authenticator;
     private final PrivacyExportService exports;
     private final EncryptedBackupService backups;
-    public PrivacyController(AuthenticatorService authenticator,PrivacyExportService exports,EncryptedBackupService backups){
-        this.authenticator=authenticator;this.exports=exports;this.backups=backups;
+    private final BackupRestoreService restores;
+    public PrivacyController(AuthenticatorService authenticator,PrivacyExportService exports,EncryptedBackupService backups,BackupRestoreService restores){
+        this.authenticator=authenticator;this.exports=exports;this.backups=backups;this.restores=restores;
     }
     record Passphrase(@NotBlank String passphrase){}
     record PreviewInput(@NotBlank String passphrase,EncryptedBackupService.Envelope backup){}
+    record RestoreInput(@NotBlank String passphrase,EncryptedBackupService.Envelope backup,
+                        @NotBlank String restoreToken,@NotBlank String confirmation){}
     private static long user(Authentication auth,AuthenticatorService authenticator){
         long user=(Long)auth.getPrincipal();authenticator.requireRecent(user,(UUID)auth.getDetails());return user;
     }
@@ -54,10 +58,17 @@ public class PrivacyController {
                 .body(backups.create(user,input.passphrase()));
     }
     @PostMapping("/api/privacy/backup/preview")
-    public ResponseEntity<EncryptedBackupService.Preview> preview(Authentication auth,@Valid @RequestBody PreviewInput input){
+    public ResponseEntity<BackupRestoreService.Preview> preview(Authentication auth,@Valid @RequestBody PreviewInput input){
         long user=user(auth,authenticator);
         return ResponseEntity.ok().header(HttpHeaders.CACHE_CONTROL,"no-store")
                 .header(HttpHeaders.PRAGMA,"no-cache")
-                .body(backups.preview(user,input.passphrase(),input.backup()));
+                .body(restores.preview(user,(UUID)auth.getDetails(),input.passphrase(),input.backup()));
+    }
+    @PostMapping("/api/privacy/backup/restore")
+    public ResponseEntity<BackupRestoreService.Result> restore(Authentication auth,@Valid @RequestBody RestoreInput input){
+        long user=user(auth,authenticator);
+        return ResponseEntity.ok().header(HttpHeaders.CACHE_CONTROL,"no-store")
+                .header(HttpHeaders.PRAGMA,"no-cache")
+                .body(restores.restore(user,(UUID)auth.getDetails(),input.passphrase(),input.backup(),input.restoreToken(),input.confirmation()));
     }
 }

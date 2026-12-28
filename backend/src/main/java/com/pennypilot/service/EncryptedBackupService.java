@@ -101,7 +101,7 @@ public class EncryptedBackupService {
         }catch(GeneralSecurityException failure){throw new IllegalStateException("Backup encryption failed",failure);}
         finally{Arrays.fill(plaintext,(byte)0);}
     }
-    public Preview preview(long user,String passphrase,Envelope envelope){passphrase(passphrase);
+    public JsonNode openSnapshot(long user,String passphrase,Envelope envelope){passphrase(passphrase);
         if(envelope==null || !FORMAT.equals(envelope.format()) || envelope.version()!=VERSION ||
                 !KDF.equals(envelope.kdf()) || envelope.iterations()!=ITERATIONS)throw bad();
         byte[] salt=decode(envelope.salt(),64),nonce=decode(envelope.nonce(),32),encrypted=decode(envelope.ciphertext(),MAX_CIPHER_B64);
@@ -114,16 +114,20 @@ public class EncryptedBackupService {
         catch(GeneralSecurityException invalid){throw bad();}
         try{
             JsonNode snapshot=json.readTree(new String(plaintext,StandardCharsets.UTF_8));
-            Map<String,Integer> counts=validate(snapshot);
+            validate(snapshot);
             String email=snapshot.path("profile").path("email").asText();
             String current=jdbc.sql("SELECT email FROM users WHERE id=:user").param("user",user).query(String.class)
                     .optional().orElseThrow(EncryptedBackupService::bad);
             if(!current.equalsIgnoreCase(email))throw new ResponseStatusException(HttpStatus.CONFLICT,"Backup belongs to a different account email");
-            return new Preview(email,snapshot.path("exportedAt").asText(),counts,false,
-                    "Authenticated file and basic links checked. Relational restore is not available yet; no data was changed.");
+            return snapshot;
         }catch(ResponseStatusException rejected){throw rejected;}
         catch(Exception invalid){throw bad();}
         finally{Arrays.fill(plaintext,(byte)0);}
+    }
+    public Preview preview(long user,String passphrase,Envelope envelope){
+        JsonNode snapshot=openSnapshot(user,passphrase,envelope);
+        return new Preview(snapshot.path("profile").path("email").asText(),snapshot.path("exportedAt").asText(),
+                validate(snapshot),false,"Authenticated file and links checked. No data was changed.");
     }
     static Map<String,Integer> validate(JsonNode root){
         if(root==null || !root.isObject() || !"dhan-folio-user-export".equals(root.path("format").asText()) ||

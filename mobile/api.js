@@ -50,7 +50,7 @@ async function raw(path, token, data, method) {
       if(path.startsWith('privacy/backup')) Object.assign(messages,{
         400:'The backup or passphrase is invalid. Check the file and try again.',
         403:'Verify your password or authenticator code in Profile first.',
-        409:'This backup belongs to a different account email.',
+        409:'Restore cannot proceed. Check the backup email, preview, and that this ledger is still empty.',
         413:'This backup is too large for the local preview.'
       });
       throw new ApiError(response.status, messages[response.status] || 'The server could not complete this request.');
