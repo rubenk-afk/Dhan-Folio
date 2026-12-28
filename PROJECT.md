@@ -1,6 +1,6 @@
 # Dhan Folio · Project brief
 
-**Stage** — Lessons 1–11 provide local finance flows, durable offline creation of transactions, automatic sync, recurring schedules and due reminders. The app now presents the five-tab navigation described below. The native ARM64 Android preview now builds successfully. SMS, notification delivery and installation still require a physical device test. Full offline editing, cross-device conflict resolution and the later release milestones remain open.
+**Stage** — Lessons 1–11 provide local finance flows, durable offline transaction creation and corrections, automatic sync, recurring schedules and due reminders. The app presents the five-tab navigation described below. Budget periods, rollover and manual forecasts are implemented locally. The native ARM64 Android preview builds successfully. SMS, notification delivery, installation, personal-share reports and the later release milestones still require work or physical device tests.
 **Goal** — A solo college project that doubles as a personal money tracker. No fixed deadline. Development must be free.  
 **First device** — OnePlus 11R running Android. iOS and web follow later.
 

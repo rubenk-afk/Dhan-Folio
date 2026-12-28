@@ -30,6 +30,20 @@ public class CreateBudgetRequest {
     )
     @jakarta.validation.constraints.Digits(integer=17, fraction=2)
     private BigDecimal limitAmount;
+    private com.pennypilot.entity.RolloverMode rolloverMode;
+    private java.time.LocalDate periodStart;
+    private java.time.LocalDate periodEnd;
+    @jakarta.validation.constraints.Digits(integer=17,fraction=2)
+    @DecimalMin("0.00")
+    private BigDecimal plannedAmount;
+    public com.pennypilot.entity.RolloverMode getRolloverMode() { return rolloverMode; }
+    public void setRolloverMode(com.pennypilot.entity.RolloverMode value) { rolloverMode=value; }
+    public java.time.LocalDate getPeriodStart() { return periodStart; }
+    public void setPeriodStart(java.time.LocalDate value) { periodStart=value; }
+    public java.time.LocalDate getPeriodEnd() { return periodEnd; }
+    public void setPeriodEnd(java.time.LocalDate value) { periodEnd=value; }
+    public BigDecimal getPlannedAmount() { return plannedAmount; }
+    public void setPlannedAmount(BigDecimal value) { plannedAmount=value; }
 
     public CreateBudgetRequest() {
     }

@@ -44,6 +44,24 @@ public class Budget {
     )
     private BigDecimal limitAmount;
 
+    @Enumerated(EnumType.STRING)
+    @Column(name="rollover_mode",nullable=false,length=16)
+    private RolloverMode rolloverMode=RolloverMode.NONE;
+    @Column(name="period_start")
+    private java.time.LocalDate periodStart;
+    @Column(name="period_end")
+    private java.time.LocalDate periodEnd;
+    @Column(name="planned_amount",nullable=false,precision=19,scale=2)
+    private BigDecimal plannedAmount=BigDecimal.ZERO;
+    public RolloverMode getRolloverMode() { return rolloverMode; }
+    public void setRolloverMode(RolloverMode value) { rolloverMode=value; }
+    public java.time.LocalDate getPeriodStart() { return periodStart; }
+    public void setPeriodStart(java.time.LocalDate value) { periodStart=value; }
+    public java.time.LocalDate getPeriodEnd() { return periodEnd; }
+    public void setPeriodEnd(java.time.LocalDate value) { periodEnd=value; }
+    public BigDecimal getPlannedAmount() { return plannedAmount; }
+    public void setPlannedAmount(BigDecimal value) { plannedAmount=value; }
+
     public Budget() {
     }
 

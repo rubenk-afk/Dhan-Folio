@@ -23,6 +23,7 @@ import static org.junit.jupiter.api.Assertions.*;
 class FinancialIntegrityTests extends MySqlIntegrationTest {
     @Autowired TransactionService transactions;
     @Autowired RefundService refunds;
+    @Autowired BudgetService budgets;
     @Autowired AnalyticsService analytics;
     @Autowired AccountService accounts;
     @Autowired UpiCaptureService captures;
@@ -59,6 +60,15 @@ class FinancialIntegrityTests extends MySqlIntegrationTest {
         var r=new CreateTransactionRequest(); r.setType(type); r.setAmount(new BigDecimal(value)); r.setSourceAccountId(from); r.setDestinationAccountId(to); return r;
     }
     CreateRefundRequest refund(String value) { var r=new CreateRefundRequest(); r.setAmount(new BigDecimal(value)); return r; }
+    Long expenseCategory() {return tx.execute(s->{Category c=new Category();c.setUser(em.getReference(User.class,user));
+        c.setName("Food");c.setType(TransactionType.EXPENSE);em.persist(c);return c.getId();});}
+    Long budget(Long category,java.time.YearMonth month,String limit,RolloverMode mode,
+            java.time.LocalDate start,java.time.LocalDate end) {
+        var request=new CreateBudgetRequest();request.setCategoryId(category);request.setYear(month.getYear());
+        request.setMonth(month.getMonthValue());request.setLimitAmount(new BigDecimal(limit));
+        request.setRolloverMode(mode);request.setPeriodStart(start);request.setPeriodEnd(end);
+        return budgets.createBudget(user,request);
+    }
     void status(int code, Runnable r) { assertEquals(code,assertThrows(ResponseStatusException.class,r::run).getStatusCode().value()); }
     List<Object> race(Supplier<?> a,Supplier<?> b) throws Exception {
         try(var pool=Executors.newFixedThreadPool(2)) {
@@ -407,6 +417,71 @@ class FinancialIntegrityTests extends MySqlIntegrationTest {
         transactions.purgeExpiredTrash();
         status(404,()->transactions.restore(user,old,new TransactionMutationRequest(1L,UUID.randomUUID())));
         amount("90",money(bank));amount("30",money(wallet));
+    }
+
+    @Test void laterRefundCorrectsPurchaseBudgetAndAllDependentRollover() {
+        var month=java.time.YearMonth.now(java.time.ZoneId.of("Asia/Kolkata"));
+        var previous=month.minusMonths(1);Long category=expenseCategory();
+        tx.executeWithoutResult(s->em.find(Account.class,bank).setBalance(new BigDecimal("5000")));
+        Long earlier=budget(category,previous,"3000",RolloverMode.NONE,null,null);
+        budget(category,month,"3000",RolloverMode.FULL,null,null);
+        var purchase=payment(TransactionType.EXPENSE,"1404",bank,null);purchase.setCategoryId(category);
+        purchase.setOccurredAt(previous.atDay(15).atTime(12,0).atZone(java.time.ZoneId.of("Asia/Kolkata")).toInstant());
+        Long id=transactions.createTransaction(user,purchase);
+        var before=budgets.getMonthlyBudgets(user,month.getYear(),month.getMonthValue()).getFirst();
+        assertEquals("1596.00",before.getExactCarryIn());assertEquals("4596.00",before.getExactEffectiveLimit());
+        var edit=new UpdateBudgetRequest();edit.setLimitAmount(new BigDecimal("4000"));
+        budgets.updateBudget(user,earlier,edit);
+        assertEquals("5596.00",budgets.getMonthlyBudgets(user,month.getYear(),month.getMonthValue())
+                .getFirst().getExactEffectiveLimit());
+        refunds.createRefund(user,id,refund("1190"));
+        var old=budgets.getMonthlyBudgets(user,previous.getYear(),previous.getMonthValue()).getFirst();
+        assertEquals("214.00",old.getExactSpent());assertEquals("1190.00",old.getExactRefunded());
+        var now=budgets.getMonthlyBudgets(user,month.getYear(),month.getMonthValue()).getFirst();
+        assertEquals("3786.00",now.getExactCarryIn());assertEquals("6786.00",now.getExactEffectiveLimit());
+        var report=analytics.report(user,month.getYear(),month.getMonthValue());
+        assertEquals("1190.00",report.refunds());
+    }
+
+    @Test void fullRolloverKeepsNegativeEffectiveAllowanceAndCustomPeriodsDoNotOverlap() {
+        var month=java.time.YearMonth.now(java.time.ZoneId.of("Asia/Kolkata"));
+        var previous=month.minusMonths(1);Long category=expenseCategory();
+        tx.executeWithoutResult(s->em.find(Account.class,bank).setBalance(new BigDecimal("10000")));
+        budget(category,previous,"3000",RolloverMode.NONE,null,null);
+        budget(category,month,"3000",RolloverMode.FULL,null,null);
+        var purchase=payment(TransactionType.EXPENSE,"7000",bank,null);purchase.setCategoryId(category);
+        purchase.setOccurredAt(previous.atDay(15).atTime(12,0).atZone(java.time.ZoneId.of("Asia/Kolkata")).toInstant());
+        transactions.createTransaction(user,purchase);
+        var full=budgets.getMonthlyBudgets(user,month.getYear(),month.getMonthValue()).getFirst();
+        assertEquals("-4000.00",full.getExactCarryIn());assertEquals("-1000.00",full.getExactEffectiveLimit());
+        var update=new UpdateBudgetRequest();update.setLimitAmount(new BigDecimal("3000"));
+        update.setRolloverMode(RolloverMode.POSITIVE_ONLY);
+        budgets.updateBudget(user,full.getId(),update);
+        assertEquals("3000.00",budgets.getMonthlyBudgets(user,month.getYear(),month.getMonthValue())
+                .getFirst().getExactEffectiveLimit());
+        var old=month.minusMonths(3);
+        budget(category,old,"100",RolloverMode.NONE,old.atDay(10),old.plusMonths(1).atDay(9));
+        status(409,()->budget(category,old.plusMonths(1),"100",RolloverMode.NONE,null,null));
+    }
+
+    @Test void customBudgetUsesLocalInclusiveDatesAndProjectionIncludesPlans() {
+        var month=java.time.YearMonth.now(java.time.ZoneId.of("Asia/Kolkata"));
+        var old=month.minusMonths(3);Long category=expenseCategory();
+        budget(category,old,"100",RolloverMode.NONE,old.atDay(10),old.plusMonths(1).atDay(9));
+        for(var date:List.of(old.atDay(9),old.atDay(10),old.plusMonths(1).atDay(9),
+                old.plusMonths(1).atDay(10))) {
+            var purchase=payment(TransactionType.EXPENSE,"1",bank,null);purchase.setCategoryId(category);
+            purchase.setOccurredAt(date.atTime(12,0).atZone(java.time.ZoneId.of("Asia/Kolkata")).toInstant());
+            transactions.createTransaction(user,purchase);
+        }
+        var historic=budgets.getMonthlyBudgets(user,old.getYear(),old.getMonthValue()).getFirst();
+        assertEquals("2.00",historic.getExactSpent());assertEquals("2.00",historic.getExactProjected());
+        Long current=budget(category,month,"300",RolloverMode.NONE,null,null);
+        var update=new UpdateBudgetRequest();update.setLimitAmount(new BigDecimal("300"));
+        update.setPlannedAmount(new BigDecimal("100"));budgets.updateBudget(user,current,update);
+        var forecast=budgets.getMonthlyBudgets(user,month.getYear(),month.getMonthValue()).getFirst();
+        assertEquals("100.00",forecast.getExactPlanned());assertEquals("100.00",forecast.getExactProjected());
+        assertTrue(new BigDecimal(forecast.getExactDailyAllowance()).signum()>=0);
     }
 
 }

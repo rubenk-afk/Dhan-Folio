@@ -1,0 +1,11 @@
+# Budget periods, rollover and forecast
+
+This increment adds a budget for each expense category and selected anchor month. The period can use the calendar month or custom start/end dates beginning in that month. Periods for the same category cannot overlap. The planned amount is a **manual estimate of future expenses**, not a transaction or an automatic recurring-plan import; it never changes an account balance.
+
+1. Start the Lesson 11 backend with fictional data and open **Insights → Categories and budgets**. Choose a month and an expense category, then set its base limit.
+2. Choose **No rollover**, **Unused only**, or **Full, including overspend**. The first ignores the previous month's remaining budget. Unused only carries a positive remainder. Full carries the signed remainder, so a heavily overspent prior month can make the current effective limit negative. A missing prior month resets the carry to zero.
+3. Optionally choose custom dates in `YYYY-MM-DD` form. The first date must be in the selected month, the range can be up to 366 days, and it cannot overlap another budget for that category. Enter a planned future expense amount if known.
+4. The card shows base limit, carry, effective limit, net spending, remaining, projected spending, daily allowance and pacing. Projection uses spending to date scaled across the period, then adds the manual future plan. Daily allowance divides effective limit minus spending and plan by days remaining. Negative figures are shown rather than hidden.
+5. Try the refund example: a ₹1,404 purchase in November and ₹1,190 refunded in December leaves ₹214 of November budget cost. The December cash report records the ₹1,190 receipt once. A December full rollover recalculates from November's corrected remainder whenever the report is read. Editing a historical budget limit or moving an unlinked purchase to another date likewise recalculates dependent periods.
+
+The backend adds the additive `V16__budget_period_rollover.sql` migration. Back up MySQL before starting the updated server. Forecasts are estimates; they do not schedule payments or include recurring plans automatically. The personal-share reimbursement report and cross-currency conversion remain separate work.

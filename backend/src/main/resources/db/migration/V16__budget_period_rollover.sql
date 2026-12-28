@@ -1,0 +1,5 @@
+ALTER TABLE budgets
+    ADD COLUMN rollover_mode VARCHAR(16) NOT NULL DEFAULT 'NONE',
+    ADD COLUMN period_start DATE NULL,
+    ADD COLUMN period_end DATE NULL,
+    ADD COLUMN planned_amount DECIMAL(19,2) NOT NULL DEFAULT 0.00;

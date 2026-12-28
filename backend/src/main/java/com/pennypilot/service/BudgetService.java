@@ -78,7 +78,8 @@ public class BudgetService {
                 request.getMonth() < 1 ||
                 request.getMonth() > 12 ||
                 limit == null ||
-                limit.signum() <= 0) {
+                limit.signum() <= 0 || limit.scale()>2 ||
+                limit.precision()-limit.scale()>17) {
 
             throw new ResponseStatusException(
                     HttpStatus.BAD_REQUEST,
@@ -134,6 +135,11 @@ public class BudgetService {
         budget.setYear(request.getYear());
         budget.setMonth(request.getMonth());
         budget.setLimitAmount(limit);
+        budget.setRolloverMode(request.getRolloverMode()==null?
+                com.pennypilot.entity.RolloverMode.NONE:request.getRolloverMode());
+        budget.setPeriodStart(request.getPeriodStart());budget.setPeriodEnd(request.getPeriodEnd());
+        budget.setPlannedAmount(planned(request.getPlannedAmount()));
+        validatePeriod(userId,category.getId(),budget);
 
         Budget savedBudget = budgetRepository.save(budget);
 
@@ -153,96 +159,8 @@ public class BudgetService {
 
         validateMonth(year, month);
 
-        YearMonth selectedMonth = YearMonth.of(year, month);
-
-        Instant start = selectedMonth
-                .atDay(1)
-                .atStartOfDay(ZONE)
-                .toInstant();
-
-        Instant end = selectedMonth
-                .plusMonths(1)
-                .atDay(1)
-                .atStartOfDay(ZONE)
-                .toInstant();
-
-        List<Budget> budgets =
-                budgetRepository.findByUser_IdAndYearAndMonth(
-                        userId,
-                        year,
-                        month
-                );
-
-        return budgets.stream()
-                .map(budget -> {
-
-                    Long categoryId =
-                            budget.getCategory().getId();
-
-                    // 1. Gross spending in category
-                    BigDecimal grossSpent =
-                            transactionRepository.sumMonthlySpending(
-                                    userId,
-                                    categoryId,
-                                    TransactionType.EXPENSE,
-                                    start,
-                                    end
-                            );
-
-                    grossSpent = zeroIfNull(grossSpent);
-
-                    // 2. Refunds received in category
-                    BigDecimal refunded =
-                            refundRepository
-                                    .sumRefundsByCategoryAndDateRange(
-                                            userId,
-                                            categoryId,
-                                            start,
-                                            end
-                                    );
-
-                    refunded = zeroIfNull(refunded);
-
-                    // 3. Calculate net spending
-                    BigDecimal netSpent =
-                            grossSpent.subtract(refunded);
-
-                    // 4. Get budget limit
-                    BigDecimal limit =
-                            budget.getLimitAmount();
-
-                    // 5. Calculate remaining budget
-                    BigDecimal remaining =
-                            limit.subtract(netSpent);
-
-                    // 6. Calculate percentage used
-                    BigDecimal percentage =
-                            netSpent
-                                    .multiply(
-                                            BigDecimal.valueOf(100)
-                                    )
-                                    .divide(
-                                            limit,
-                                            2,
-                                            RoundingMode.HALF_UP
-                                    );
-
-                    // 7. Build response
-                    return new BudgetResponse(
-                            budget.getId(),
-                            categoryId,
-                            budget.getCategory().getName(),
-                            budget.getYear(),
-                            budget.getMonth(),
-                            limit,
-                            netSpent,
-                            remaining,
-                            percentage,
-                            grossSpent,
-                            refunded
-                    );
-                })
-                .toList();
+        return budgetRepository.findByUser_IdAndYearAndMonth(userId,year,month).stream()
+                .map(target->calculate(userId,target)).toList();
     }
 
     // ==========================================
@@ -266,7 +184,8 @@ public class BudgetService {
 
         BigDecimal newLimit = request.getLimitAmount();
 
-        if (newLimit == null || newLimit.signum() <= 0) {
+        if (newLimit == null || newLimit.signum() <= 0 || newLimit.scale()>2 ||
+                newLimit.precision()-newLimit.scale()>17) {
             throw new ResponseStatusException(
                     HttpStatus.BAD_REQUEST,
                     "Budget limit must be greater than zero"
@@ -274,6 +193,94 @@ public class BudgetService {
         }
 
         budget.setLimitAmount(newLimit);
+        if(request.getRolloverMode()!=null)budget.setRolloverMode(request.getRolloverMode());
+        if(Boolean.TRUE.equals(request.getCalendarPeriod())) {
+            budget.setPeriodStart(null);budget.setPeriodEnd(null);
+        } else if(request.getPeriodStart()!=null || request.getPeriodEnd()!=null) {
+            budget.setPeriodStart(request.getPeriodStart());budget.setPeriodEnd(request.getPeriodEnd());
+        }
+        if(request.getPlannedAmount()!=null)budget.setPlannedAmount(planned(request.getPlannedAmount()));
+        validatePeriod(userId,budget.getCategory().getId(),budget);
+    }
+
+    private record Window(java.time.LocalDate first,java.time.LocalDate last,Instant start,Instant end) {}
+    private Window window(Budget b) {
+        YearMonth anchor=YearMonth.of(b.getYear(),b.getMonth());
+        var first=b.getPeriodStart()==null?anchor.atDay(1):b.getPeriodStart();
+        var last=b.getPeriodEnd()==null?anchor.atEndOfMonth():b.getPeriodEnd();
+        return new Window(first,last,first.atStartOfDay(ZONE).toInstant(),
+                last.plusDays(1).atStartOfDay(ZONE).toInstant());
+    }
+    private BigDecimal planned(BigDecimal amount) {
+        if(amount==null)return BigDecimal.ZERO;
+        if(amount.signum()<0 || amount.scale()>2 || amount.precision()-amount.scale()>17)
+            throw new ResponseStatusException(HttpStatus.BAD_REQUEST,"Invalid planned expense amount");
+        return amount;
+    }
+    private void validatePeriod(Long userId,Long categoryId,Budget budget) {
+        var first=budget.getPeriodStart();var last=budget.getPeriodEnd();
+        if((first==null)!=(last==null))
+            throw new ResponseStatusException(HttpStatus.BAD_REQUEST,"Enter both custom period dates");
+        if(first!=null) {
+            if(!YearMonth.from(first).equals(YearMonth.of(budget.getYear(),budget.getMonth())) ||
+                    last.isBefore(first) || last.isAfter(first.plusDays(365)) || last.getYear()>2100)
+                throw new ResponseStatusException(HttpStatus.BAD_REQUEST,"Custom period must start in the selected month and last at most 366 days");
+        }
+        Window selected=window(budget);
+        for(Budget other:budgetRepository.findByUser_IdAndCategory_IdOrderByYearAscMonthAsc(userId,categoryId)) {
+            if(other.getId().equals(budget.getId()))continue;
+            Window existing=window(other);
+            if(!selected.last().isBefore(existing.first()) && !existing.last().isBefore(selected.first()))
+                throw new ResponseStatusException(HttpStatus.CONFLICT,"Budget periods for this category cannot overlap");
+        }
+    }
+    private BudgetResponse calculate(Long userId,Budget target) {
+        Long categoryId=target.getCategory().getId();
+        BigDecimal previousRemaining=BigDecimal.ZERO;
+        YearMonth previousMonth=null;
+        for(Budget budget:budgetRepository.findByUser_IdAndCategory_IdOrderByYearAscMonthAsc(userId,categoryId)) {
+            YearMonth current=YearMonth.of(budget.getYear(),budget.getMonth());
+            if(current.isAfter(YearMonth.of(target.getYear(),target.getMonth())))break;
+            Window period=window(budget);
+            BigDecimal gross=zeroIfNull(transactionRepository.sumMonthlySpending(userId,categoryId,
+                    TransactionType.EXPENSE,period.start(),period.end()));
+            // Budget cost belongs to the purchase period; the cash report still shows the receipt date.
+            BigDecimal refunded=zeroIfNull(refundRepository.sumRefundsByOriginalPurchaseRange(
+                    userId,categoryId,period.start(),period.end()));
+            BigDecimal spent=gross.subtract(refunded);
+            BigDecimal carry=BigDecimal.ZERO;
+            if(previousMonth!=null && previousMonth.plusMonths(1).equals(current)) {
+                carry=switch(budget.getRolloverMode()) {
+                    case NONE -> BigDecimal.ZERO;
+                    case POSITIVE_ONLY -> previousRemaining.max(BigDecimal.ZERO);
+                    case FULL -> previousRemaining;
+                };
+            }
+            BigDecimal effective=budget.getLimitAmount().add(carry);
+            BigDecimal remaining=effective.subtract(spent);
+            if(budget.getId().equals(target.getId())) {
+                BigDecimal percentage=spent.movePointRight(2).divide(budget.getLimitAmount(),2,RoundingMode.HALF_UP);
+                var today=java.time.LocalDate.now(ZONE);
+                long total=java.time.temporal.ChronoUnit.DAYS.between(period.first(),period.last())+1;
+                long elapsed=today.isBefore(period.first())?0:today.isAfter(period.last())?total:
+                        java.time.temporal.ChronoUnit.DAYS.between(period.first(),today)+1;
+                long remainingDays=total-elapsed;
+                BigDecimal projected=elapsed==0?budget.getPlannedAmount():elapsed==total?spent:
+                        spent.multiply(BigDecimal.valueOf(total)).divide(BigDecimal.valueOf(elapsed),2,RoundingMode.HALF_UP)
+                                .add(budget.getPlannedAmount());
+                BigDecimal daily=remainingDays==0?BigDecimal.ZERO:effective.subtract(spent)
+                        .subtract(budget.getPlannedAmount()).divide(BigDecimal.valueOf(remainingDays),2,RoundingMode.HALF_UP);
+                var response=new BudgetResponse(budget.getId(),categoryId,budget.getCategory().getName(),
+                        budget.getYear(),budget.getMonth(),budget.getLimitAmount(),spent,remaining,
+                        percentage,gross,refunded);
+                response.setPlanning(budget.getRolloverMode().name(),period.first(),period.last(),
+                        carry,effective,budget.getPlannedAmount(),projected,daily,
+                        elapsed==total?"COMPLETE":projected.compareTo(effective)>0?"OVER_BUDGET":"ON_TRACK");
+                return response;
+            }
+            previousMonth=current;previousRemaining=remaining;
+        }
+        throw new ResponseStatusException(HttpStatus.NOT_FOUND,"Budget not found");
     }
 
     // ==========================================

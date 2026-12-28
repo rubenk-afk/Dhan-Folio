@@ -1,5 +1,7 @@
 # Dhan Folio · Lesson 11
 
+[Budget rollover and forecast walkthrough](learning/15-budget-rollover.md) covers custom dates, planned expenses and historical refunds.
+
 [Offline transaction correction walkthrough](learning/14-offline-corrections.md) explains saved edits, trash, restore, conflict review and sign-in safeguards.
 
 [Connected transaction corrections and 30-day trash](learning/13-transaction-corrections.md) are now available for unlinked manual entries.

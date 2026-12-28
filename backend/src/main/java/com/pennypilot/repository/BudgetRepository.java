@@ -30,4 +30,5 @@ public interface BudgetRepository
             int year,
             int month
     );
+    List<Budget> findByUser_IdAndCategory_IdOrderByYearAscMonthAsc(Long userId,Long categoryId);
 }

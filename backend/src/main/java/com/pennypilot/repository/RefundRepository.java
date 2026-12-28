@@ -63,6 +63,14 @@ public interface RefundRepository
     );
 
     @Query("""
+        SELECT SUM(r.amount) FROM Refund r
+        WHERE r.user.id=:userId AND r.originalTransaction.category.id=:categoryId
+          AND r.originalTransaction.occurredAt >= :start
+          AND r.originalTransaction.occurredAt < :end
+        """)
+    BigDecimal sumRefundsByOriginalPurchaseRange(Long userId,Long categoryId,Instant start,Instant end);
+
+    @Query("""
     SELECT new com.pennypilot.dto.CategoryExpenseResponse(
         c.id,
         COALESCE(c.name, 'Uncategorized'),

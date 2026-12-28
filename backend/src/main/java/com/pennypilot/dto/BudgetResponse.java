@@ -23,6 +23,30 @@ public class BudgetResponse {
     // Additional refund-aware fields
     private final BigDecimal grossSpentAmount;
     private final BigDecimal refundedAmount;
+    private String rolloverMode="NONE";
+    private java.time.LocalDate periodStart;
+    private java.time.LocalDate periodEnd;
+    private BigDecimal carryIn=BigDecimal.ZERO;
+    private BigDecimal effectiveLimit=BigDecimal.ZERO;
+    private BigDecimal plannedAmount=BigDecimal.ZERO;
+    private BigDecimal projectedSpending=BigDecimal.ZERO;
+    private BigDecimal dailyAllowance=BigDecimal.ZERO;
+    private String pacingStatus="ON_TRACK";
+    public void setPlanning(String mode,java.time.LocalDate start,java.time.LocalDate end,
+            BigDecimal carry,BigDecimal effective,BigDecimal planned,BigDecimal projected,BigDecimal daily,String pacing) {
+        rolloverMode=mode;periodStart=start;periodEnd=end;carryIn=carry;
+        effectiveLimit=effective;plannedAmount=planned;projectedSpending=projected;dailyAllowance=daily;
+        pacingStatus=pacing;
+    }
+    public String getRolloverMode() { return rolloverMode; }
+    public java.time.LocalDate getPeriodStart() { return periodStart; }
+    public java.time.LocalDate getPeriodEnd() { return periodEnd; }
+    public String getExactCarryIn() { return carryIn.setScale(2).toPlainString(); }
+    public String getExactEffectiveLimit() { return effectiveLimit.setScale(2).toPlainString(); }
+    public String getExactPlanned() { return plannedAmount.setScale(2).toPlainString(); }
+    public String getExactProjected() { return projectedSpending.setScale(2).toPlainString(); }
+    public String getExactDailyAllowance() { return dailyAllowance.setScale(2,java.math.RoundingMode.HALF_UP).toPlainString(); }
+    public String getPacingStatus() { return pacingStatus; }
 
     // Existing constructor kept for compatibility
     public BudgetResponse(
