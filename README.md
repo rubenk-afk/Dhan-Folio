@@ -1,5 +1,7 @@
 # Dhan Folio · Lesson 11
 
+[Loans and savings goals walkthrough](learning/17-loans-and-savings-goals.md) explains principal movements, repayments and account-based goal progress.
+
 [Personal cost and statement comparison walkthrough](learning/16-personal-cost-and-csv.md) explains purchase-month share reporting, CSV paste review and ledger export.
 
 [Budget rollover and forecast walkthrough](learning/15-budget-rollover.md) covers custom dates, planned expenses and historical refunds.

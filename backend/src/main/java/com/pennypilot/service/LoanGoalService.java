@@ -1,0 +1,184 @@
+package com.pennypilot.service;
+
+import com.pennypilot.util.RequestFingerprint;
+import org.springframework.http.HttpStatus;
+import org.springframework.jdbc.core.simple.JdbcClient;
+import org.springframework.stereotype.Service;
+import org.springframework.transaction.annotation.Transactional;
+import org.springframework.web.server.ResponseStatusException;
+
+import java.math.BigDecimal;
+import java.time.Instant;
+import java.time.LocalDateTime;
+import java.time.ZoneOffset;
+import java.util.List;
+import java.util.UUID;
+
+@Service
+public class LoanGoalService {
+    private static final BigDecimal MAX = new BigDecimal("99999999999999999.99");
+    private final JdbcClient jdbc;
+    public LoanGoalService(JdbcClient jdbc) { this.jdbc=jdbc; }
+
+    public record OpenLoan(UUID requestId, Long accountId, String direction, String party, BigDecimal amount) {}
+    public record RepayLoan(UUID requestId, Long accountId, BigDecimal amount) {}
+    public record Loan(long id, String direction, String party, String currency, long openingAccountId,
+                       BigDecimal principal, BigDecimal outstanding, Instant createdAt) {
+        public String getExactPrincipal(){return principal.toPlainString();}
+        public String getExactOutstanding(){return outstanding.toPlainString();}
+    }
+    public record LoanEvent(long id, long accountId, String kind, BigDecimal amount,
+                            BigDecimal accountDelta, BigDecimal balanceAfter, Instant createdAt) {
+        public String getExactAmount(){return amount.toPlainString();}
+    }
+    public record Goal(long id, long accountId, String accountName, String name, BigDecimal target,
+                       BigDecimal accountBalance, BigDecimal progress, boolean archived) {
+        public String getExactTarget(){return target.toPlainString();}
+        public String getExactProgress(){return progress.toPlainString();}
+    }
+    public record SaveGoal(Long accountId, String name, BigDecimal target) {}
+    private record Account(long id, BigDecimal balance, String type, boolean archived) {}
+    private record Existing(long loanId, String fingerprint) {}
+
+    private static ResponseStatusException bad(String message) { return new ResponseStatusException(HttpStatus.BAD_REQUEST,message); }
+    private static ResponseStatusException missing(String what) { return new ResponseStatusException(HttpStatus.NOT_FOUND,what+" not found"); }
+    private static ResponseStatusException conflict(String message) { return new ResponseStatusException(HttpStatus.CONFLICT,message); }
+    private static void positive(BigDecimal value) {
+        if(value==null || value.signum()<=0 || value.scale()>2 || value.precision()-value.scale()>17) throw bad("Use a positive amount with at most two decimals");
+    }
+    private static String name(String value,String field) {
+        if(value==null || value.isBlank() || value.trim().length()>120) throw bad("Enter a "+field+" of at most 120 characters");
+        return value.trim();
+    }
+    private static LocalDateTime now() { return LocalDateTime.ofInstant(Instant.now(),ZoneOffset.UTC); }
+    private long insertedId() { return jdbc.sql("SELECT LAST_INSERT_ID()").query(Long.class).single(); }
+    private String lockUser(long userId) {
+        return jdbc.sql("SELECT ledger_currency FROM users WHERE id=:id FOR UPDATE").param("id",userId)
+                .query(String.class).optional().orElseThrow(()->missing("User"));
+    }
+    private Account account(long userId,long accountId) {
+        var account=jdbc.sql("SELECT id,balance,type,archived FROM accounts WHERE id=:id AND user_id=:user FOR UPDATE")
+                .param("id",accountId).param("user",userId)
+                .query((r,n)->new Account(r.getLong(1),r.getBigDecimal(2),r.getString(3),r.getBoolean(4)))
+                .optional().orElseThrow(()->missing("Account"));
+        if(account.archived() || account.type().equals("CREDIT_CARD")) throw conflict("Account cannot be used for loans or goals");
+        return account;
+    }
+    private void balance(Account account,BigDecimal delta) {
+        var after=account.balance().add(delta);
+        if(after.signum()<0) throw conflict("Insufficient account balance");
+        if(after.compareTo(MAX)>0) throw conflict("Account balance limit exceeded");
+        jdbc.sql("UPDATE accounts SET balance=:balance WHERE id=:id").param("balance",after).param("id",account.id()).update();
+    }
+    private Existing replay(long userId,UUID key,String fingerprint) {
+        var existing=jdbc.sql("SELECT loan_id,request_fingerprint FROM loan_events WHERE user_id=:user AND request_id=:key")
+                .param("user",userId).param("key",key.toString())
+                .query((r,n)->new Existing(r.getLong(1),r.getString(2))).optional().orElse(null);
+        if(existing!=null && !existing.fingerprint().equals(fingerprint)) throw conflict("Request ID was used for different loan details");
+        return existing;
+    }
+    private void event(long userId,long loanId,long accountId,UUID key,String fingerprint,String kind,
+                       BigDecimal amount,BigDecimal delta,BigDecimal balanceAfter) {
+        jdbc.sql("""
+                INSERT INTO loan_events(loan_id,user_id,account_id,request_id,request_fingerprint,kind,amount,account_delta,balance_after,created_at)
+                VALUES(:loan,:user,:account,:key,:fingerprint,:kind,:amount,:delta,:balance,:created)
+                """).param("loan",loanId).param("user",userId).param("account",accountId)
+                .param("key",key.toString()).param("fingerprint",fingerprint).param("kind",kind)
+                .param("amount",amount).param("delta",delta).param("balance",balanceAfter).param("created",now()).update();
+    }
+    @Transactional
+    public long open(long userId,OpenLoan input) {
+        if(input==null || input.requestId()==null || input.accountId()==null ||
+                !("LENT".equals(input.direction()) || "BORROWED".equals(input.direction()))) throw bad("Invalid loan request");
+        positive(input.amount());String party=name(input.party(),"person or lender");
+        String currency=lockUser(userId);
+        String fingerprint=RequestFingerprint.of("OPEN",input.accountId(),input.direction(),party,input.amount().setScale(2));
+        var old=replay(userId,input.requestId(),fingerprint);if(old!=null)return old.loanId();
+        Account account=account(userId,input.accountId());
+        BigDecimal delta="LENT".equals(input.direction())?input.amount().negate():input.amount();
+        balance(account,delta);
+        jdbc.sql("""
+                INSERT INTO loans(user_id,opening_account_id,direction,party,principal,outstanding,currency,created_at)
+                VALUES(:user,:account,:direction,:party,:amount,:amount,:currency,:created)
+                """).param("user",userId).param("account",account.id()).param("direction",input.direction())
+                .param("party",party).param("amount",input.amount()).param("currency",currency).param("created",now()).update();
+        long id=insertedId();
+        event(userId,id,account.id(),input.requestId(),fingerprint,"OPEN",input.amount(),delta,account.balance().add(delta));
+        return id;
+    }
+    @Transactional
+    public long repay(long userId,long loanId,RepayLoan input) {
+        if(input==null || input.requestId()==null || input.accountId()==null) throw bad("Invalid repayment request");
+        positive(input.amount());lockUser(userId);
+        String fingerprint=RequestFingerprint.of("REPAY",loanId,input.accountId(),input.amount().setScale(2));
+        var old=replay(userId,input.requestId(),fingerprint);
+        if(old!=null) {if(old.loanId()!=loanId)throw conflict("Request ID belongs to another loan");return loanId;}
+        var loan=jdbc.sql("SELECT direction,outstanding FROM loans WHERE id=:id AND user_id=:user FOR UPDATE")
+                .param("id",loanId).param("user",userId)
+                .query((r,n)->new Object[]{r.getString(1),r.getBigDecimal(2)})
+                .optional().orElseThrow(()->missing("Loan"));
+        BigDecimal outstanding=(BigDecimal)loan[1];
+        if(input.amount().compareTo(outstanding)>0) throw conflict("Repayment exceeds outstanding principal");
+        Account account=account(userId,input.accountId());
+        BigDecimal delta="LENT".equals(loan[0])?input.amount():input.amount().negate();
+        balance(account,delta);
+        jdbc.sql("UPDATE loans SET outstanding=:value WHERE id=:id")
+                .param("value",outstanding.subtract(input.amount())).param("id",loanId).update();
+        event(userId,loanId,account.id(),input.requestId(),fingerprint,"REPAY",input.amount(),delta,account.balance().add(delta));
+        return loanId;
+    }
+    @Transactional(readOnly=true)
+    public List<Loan> loans(long userId) {
+        return jdbc.sql("SELECT id,direction,party,currency,opening_account_id,principal,outstanding,created_at FROM loans WHERE user_id=:user ORDER BY id DESC")
+                .param("user",userId).query((r,n)->new Loan(r.getLong(1),r.getString(2),r.getString(3),r.getString(4),r.getLong(5),
+                        r.getBigDecimal(6),r.getBigDecimal(7),r.getObject(8,LocalDateTime.class).toInstant(ZoneOffset.UTC))).list();
+    }
+    @Transactional(readOnly=true)
+    public List<LoanEvent> events(long userId,long loanId) {
+        if(jdbc.sql("SELECT id FROM loans WHERE id=:id AND user_id=:user").param("id",loanId).param("user",userId)
+                .query(Long.class).optional().isEmpty())throw missing("Loan");
+        return jdbc.sql("SELECT id,account_id,kind,amount,account_delta,balance_after,created_at FROM loan_events WHERE loan_id=:id AND user_id=:user ORDER BY id")
+                .param("id",loanId).param("user",userId)
+                .query((r,n)->new LoanEvent(r.getLong(1),r.getLong(2),r.getString(3),r.getBigDecimal(4),r.getBigDecimal(5),
+                        r.getBigDecimal(6),r.getObject(7,LocalDateTime.class).toInstant(ZoneOffset.UTC))).list();
+    }
+    @Transactional
+    public long saveGoal(long userId,Long goalId,SaveGoal input) {
+        if(input==null || input.accountId()==null)throw bad("Choose an account");
+        positive(input.target());String title=name(input.name(),"goal name");lockUser(userId);
+        account(userId,input.accountId());
+        if(goalId==null) {
+            if(jdbc.sql("SELECT id FROM savings_goals WHERE user_id=:user AND account_id=:account")
+                    .param("user",userId).param("account",input.accountId()).query(Long.class).optional().isPresent())
+                throw conflict("This account already has a goal; edit or restore it");
+            jdbc.sql("INSERT INTO savings_goals(user_id,account_id,name,target_amount,created_at) VALUES(:user,:account,:name,:target,:created)")
+                    .param("user",userId).param("account",input.accountId()).param("name",title)
+                    .param("target",input.target()).param("created",now()).update();
+            return insertedId();
+        }
+        long changed=jdbc.sql("UPDATE savings_goals SET name=:name,target_amount=:target WHERE id=:id AND user_id=:user AND account_id=:account AND archived=0")
+                .param("name",title).param("target",input.target()).param("id",goalId)
+                .param("user",userId).param("account",input.accountId()).update();
+        if(changed==0)throw missing("Active goal");
+        return goalId;
+    }
+    @Transactional
+    public void archiveGoal(long userId,long goalId,boolean archived) {
+        lockUser(userId);
+        long changed=jdbc.sql("UPDATE savings_goals SET archived=:new WHERE id=:id AND user_id=:user AND archived=:old")
+                .param("new",archived).param("old",!archived).param("id",goalId).param("user",userId).update();
+        if(changed==0)throw conflict("Goal not found or already in this state");
+    }
+    @Transactional(readOnly=true)
+    public List<Goal> goals(long userId) {
+        return jdbc.sql("""
+                SELECT g.id,g.account_id,a.name,g.name,g.target_amount,a.balance,g.archived
+                FROM savings_goals g JOIN accounts a ON a.id=g.account_id AND a.user_id=g.user_id
+                WHERE g.user_id=:user ORDER BY g.id DESC
+                """).param("user",userId).query((r,n)->{
+                    var target=r.getBigDecimal(5);var balance=r.getBigDecimal(6);
+                    return new Goal(r.getLong(1),r.getLong(2),r.getString(3),r.getString(4),target,balance,
+                            balance.max(BigDecimal.ZERO).min(target),r.getBoolean(7));
+                }).list();
+    }
+}

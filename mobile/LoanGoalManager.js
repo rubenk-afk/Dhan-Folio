@@ -1,0 +1,86 @@
+import React,{useEffect,useState} from 'react';
+import {View} from 'react-native';
+import {Text,TextInput,useTheme,Button} from './ui';
+import {request} from './api';
+import {decimal} from './money';
+import {randomUUID} from 'expo-crypto';
+
+export default function LoanGoalManager({token,currency,hidden,run,busy,close}){
+  const {s}=useTheme();
+  const [accounts,setAccounts]=useState([]),[loans,setLoans]=useState(null),[goals,setGoals]=useState([]);
+  const [draft,setDraft]=useState(null),[confirm,setConfirm]=useState(false),[events,setEvents]=useState(null);
+  const money=v=>hidden?'••••':currency+' '+v;
+  async function load(){
+    const [a,l,g]=await Promise.all([request('accounts',token),request('loans',token),request('goals',token)]);
+    setAccounts(a.filter(x=>x.type!=='CREDIT_CARD'));setLoans(l);setGoals(g);setDraft(null);setConfirm(false);setEvents(null);
+  }
+  useEffect(()=>{run(load);},[]);
+  const action=(label,go,disabled=false)=><Button label={label} style={s.link} disabled={busy||disabled} onPress={go}><Text style={s.linkText}>{label}</Text></Button>;
+  function open(kind,item=null){
+    setConfirm(false);setEvents(null);
+    setDraft({kind,id:item?.id,requestId:randomUUID(),accountId:item?.accountId||item?.openingAccountId||accounts[0]?.id,
+      direction:'LENT',party:'',name:item?.name||'',amount:kind==='goal'?item?.exactTarget||'':'',loan:item});
+  }
+  function edit(changes){setDraft({...draft,...changes});setConfirm(false);}
+  async function save(){
+    if(draft.kind==='goal'){
+      const target=decimal(draft.amount);if(!target)throw Error('Enter a positive goal target with up to two decimals.');
+      if(!draft.name.trim())throw Error('Enter a goal name.');
+      await request(draft.id?'goals/'+draft.id:'goals',token,
+        {accountId:draft.accountId,name:draft.name.trim(),target},draft.id?'PATCH':'POST');
+    }else{
+      const amount=decimal(draft.amount);if(!amount)throw Error('Enter a positive amount with up to two decimals.');
+      if(draft.kind==='open'){
+        if(!draft.party.trim())throw Error('Enter the person or lender.');
+        await request('loans',token,{requestId:draft.requestId,accountId:draft.accountId,
+          direction:draft.direction,party:draft.party.trim(),amount},'POST');
+      }else await request('loans/'+draft.id+'/repay',token,
+        {requestId:draft.requestId,accountId:draft.accountId,amount},'POST');
+    }
+    await load();
+  }
+  const field=(label,value,onChange,max=120)=><><Text style={s.field}>{label}</Text><TextInput accessibilityLabel={label}
+    style={s.input} value={value} maxLength={max} onChangeText={onChange} editable={!busy}/></>;
+  return <View>{action('Back to Insights',close)}
+    <Text style={s.heading}>Loans and savings goals</Text>
+    <Text style={s.muted}>These records track principal and account balances only. They do not send a payment, calculate interest or convert currencies.</Text>
+    {draft ? <>
+      <Text style={s.section}>{draft.kind==='open'?'Record lending or borrowing':draft.kind==='repay'?'Record principal repayment':draft.id?'Edit savings goal':'Create savings goal'}</Text>
+      {draft.kind==='open'&&<>
+        {action((draft.direction==='LENT'?'✓ ':'')+'I lent money',()=>edit({direction:'LENT'}))}
+        {action((draft.direction==='BORROWED'?'✓ ':'')+'I borrowed money',()=>edit({direction:'BORROWED'}))}
+        {field('Person or lender',draft.party,v=>edit({party:v}))}
+      </>}
+      {draft.kind==='goal'&&field('Goal name',draft.name,v=>edit({name:v}))}
+      <Text style={s.field}>Account</Text>
+      {accounts.map(a=><View key={a.id}>{action((a.id===draft.accountId?'✓ ':'')+a.name,
+        ()=>edit({accountId:a.id}),draft.kind==='goal'&&!!draft.id&&a.id!==draft.accountId)}</View>)}
+      {field((draft.kind==='goal'?'Target':'Amount')+' · '+currency,draft.amount,v=>edit({amount:v}),20)}
+      {draft.kind!=='goal'&&<Text style={s.muted}>{draft.kind==='open'?
+        (draft.direction==='LENT'?'Lending subtracts from the chosen account and creates a receivable.':'Borrowing adds to the chosen account and creates a debt.'):
+        (draft.loan.direction==='LENT'?'A repayment adds to the chosen account.':'A repayment subtracts from the chosen account.')}</Text>}
+      {action(confirm?'Confirm ledger entry':'Review '+(draft.kind==='goal'?'goal':'balance movement'),
+        ()=>confirm?run(save):setConfirm(true),!draft.accountId)}
+      {action('Cancel',()=>setDraft(null))}
+    </> : <>
+      <Text style={s.section}>Loans · principal only</Text>
+      {action('Record lending or borrowing',()=>open('open'),!accounts.length)}
+      {loans?.length===0&&<Text style={s.muted}>No loan records yet.</Text>}
+      {loans?.map(l=><View key={l.id} style={s.item}><Text style={s.title}>{l.party} · {l.direction==='LENT'?'Lent':'Borrowed'}</Text>
+        <Text style={s.muted}>Principal {money(l.exactPrincipal)} · Outstanding {money(l.exactOutstanding)}</Text>
+        {action('View entries',()=>run(async()=>setEvents({id:l.id,rows:await request('loans/'+l.id+'/events',token)})))}
+        {l.exactOutstanding!=='0.00'&&action('Record repayment',()=>open('repay',l))}</View>)}
+      {events&&<View style={s.item}><Text style={s.title}>Loan #{events.id} entries</Text>
+        {events.rows.map(e=><Text key={e.id} style={s.muted}>{e.kind} · {money(e.exactAmount)} · account #{e.accountId}</Text>)}</View>}
+      <Text style={s.section}>Savings goals</Text>
+      <Text style={s.muted}>One goal per account. Progress reads that account’s current balance; it never transfers or reserves money.</Text>
+      {action('Create goal',()=>open('goal'),!accounts.length)}
+      {goals.map(g=><View key={g.id} style={s.item}><Text style={s.title}>{g.name}{g.archived?' · archived':''}</Text>
+        <Text style={s.muted}>{g.accountName} · {money(g.exactProgress)} of {money(g.exactTarget)}</Text>
+        {!g.archived&&action('Edit goal',()=>open('goal',g))}
+        {action(g.archived?'Restore goal':'Archive goal',()=>run(async()=>{
+          await request('goals/'+g.id+'/'+(g.archived?'restore':'archive'),token,{},'POST');await load();
+        }))}</View>)}
+    </>}
+  </View>;
+}
