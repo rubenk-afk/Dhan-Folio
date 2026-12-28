@@ -33,6 +33,7 @@ class SecurityIntegrationTests extends MySqlIntegrationTest {
     @Autowired com.pennypilot.service.GoogleIdentityService google;
     @Autowired PasswordEncoder encoder;
     @Autowired JdbcClient jdbc;
+    @Autowired com.pennypilot.service.EncryptedBackupService encryptedBackups;
     static final HttpClient client=HttpClient.newBuilder().connectTimeout(Duration.ofSeconds(5)).build();
     static final JsonMapper json=JsonMapper.builder().build();
     User owner,other; String token,otherToken;Long account;
@@ -185,6 +186,41 @@ class SecurityIntegrationTests extends MySqlIntegrationTest {
         var otherExport=body(call("GET","/api/privacy/export",bearer(otherToken),null));
         assertEquals(1,otherExport.get("accounts").size());
         assertFalse(otherExport.toString().contains("Owner purchase"));
+    }
+    @Test void encryptedBackupPreviewRejectsWrongPasswordTamperingAndCrossAccount() throws Exception {
+        String passphrase="fictional backup phrase 123";
+        assertEquals(403,call("POST","/api/privacy/backup",bearer(token),
+                json.writeValueAsString(Map.of("passphrase",passphrase))).statusCode());
+        assertEquals(200,call("POST","/api/security/reauth",bearer(token),
+                "{\"password\":\"Test-only-Password1!\"}").statusCode());
+        var backup=call("POST","/api/privacy/backup",bearer(token),
+                json.writeValueAsString(Map.of("passphrase",passphrase)));
+        assertEquals(200,backup.statusCode());assertEquals("no-store",backup.headers().firstValue("Cache-Control").orElse(""));
+        assertFalse(backup.body().contains(owner.getEmail()));
+        assertFalse(backup.body().contains(owner.getPasswordHash()));
+        var envelope=body(backup);
+        assertEquals("dhan-folio-encrypted-backup",envelope.get("format").asText());
+        assertEquals(1,envelope.get("version").asInt());
+        assertEquals(400,call("POST","/api/privacy/backup/preview",bearer(token),
+                json.writeValueAsString(Map.of("passphrase","wrong fictional phrase","backup",envelope))).statusCode());
+        String ciphertext=envelope.get("ciphertext").asText();
+        String changed=(ciphertext.charAt(0)=='A'?'B':'A')+ciphertext.substring(1);
+        var tampered=json.readTree(backup.body().replace(ciphertext,changed));
+        assertEquals(400,call("POST","/api/privacy/backup/preview",bearer(token),
+                json.writeValueAsString(Map.of("passphrase",passphrase,"backup",tampered))).statusCode());
+        var preview=call("POST","/api/privacy/backup/preview",bearer(token),
+                json.writeValueAsString(Map.of("passphrase",passphrase,"backup",envelope)));
+        assertEquals(200,preview.statusCode());assertFalse(body(preview).get("restoreAvailable").asBoolean());
+        assertEquals(1,body(preview).get("counts").get("accounts").asInt());
+        assertEquals(200,call("POST","/api/security/reauth",bearer(otherToken),
+                "{\"password\":\"Test-only-Password1!\"}").statusCode());
+        assertEquals(409,call("POST","/api/privacy/backup/preview",bearer(otherToken),
+                json.writeValueAsString(Map.of("passphrase",passphrase,"backup",envelope))).statusCode());
+        var oversized=new com.pennypilot.service.EncryptedBackupService.Envelope(
+                "dhan-folio-encrypted-backup",1,"PBKDF2-HMAC-SHA256",310000,"AA==","AA==","A".repeat(27_000_001));
+        assertEquals(400,assertThrows(org.springframework.web.server.ResponseStatusException.class,
+                ()->encryptedBackups.preview(owner.getId(),passphrase,oversized)).getStatusCode().value());
+        assertEquals(0,new java.math.BigDecimal("100").compareTo(accounts.findById(account).orElseThrow().getBalance()));
     }
     @Test void httpOwnershipCannotBeOverriddenByBodyOrQuery() throws Exception {
         var list=call("GET","/api/accounts?userId="+owner.getId(),bearer(otherToken),null);assertEquals(200,list.statusCode());assertEquals(0,body(list).size());

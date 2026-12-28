@@ -32,6 +32,10 @@ export default function ProfileForm({profile,token,finish,run,busy,back}) {
   const [authSetup,setAuthSetup]=useState(null);
   const [recovery,setRecovery]=useState([]);
   const [events,setEvents]=useState([]);
+  const [backupPassphrase,setBackupPassphrase]=useState('');
+  const [backupText,setBackupText]=useState('');
+  const [backupPreview,setBackupPreview]=useState(null);
+  const [backupName,setBackupName]=useState('');
   const [locked,setLocked]=useState(false);
   useEffect(()=>{if(!setup) vault.locked().then(setLocked);},[setup]);
   async function save(){
@@ -59,7 +63,7 @@ export default function ProfileForm({profile,token,finish,run,busy,back}) {
       <Text style={s.primaryText}>{setup?'Create my ledger':'Save changes'}</Text></Button>
     {!setup && <><Action label="Back" onPress={back}/>
       <Text style={s.heading}>Authenticator and security</Text>
-      <Text style={s.muted}>This protects account changes on a signed-in device. App sign-in still uses the existing login method.</Text>
+      <Text style={s.muted}>When enabled, the authenticator protects new sign-ins and sensitive account changes.</Text>
       <Action label="Load security status" onPress={()=>run(async()=>{
         setAuthenticator(await request('security/totp',token));
         setEvents(await request('security/events',token));
@@ -110,6 +114,43 @@ export default function ProfileForm({profile,token,finish,run,busy,back}) {
         const a=document.createElement('a');a.href=url;a.download='Dhan-Folio-export-'+new Date().toISOString().slice(0,10)+'.json';
         document.body.appendChild(a);a.click();a.remove();setTimeout(()=>URL.revokeObjectURL(url),1000);
       })}/>
+      <Text style={s.field}>Encrypted backup · preview only</Text>
+      <Text style={s.muted}>Choose a passphrase of at least 12 characters. Keep both the passphrase and backup file safe. The passphrase cannot be recovered. Restoring data is not available yet.</Text>
+      <TextInput accessibilityLabel="Backup passphrase" secureTextEntry style={s.input} value={backupPassphrase}
+        onChangeText={setBackupPassphrase} maxLength={200} placeholder="Backup passphrase"/>
+      <Action label={Platform.OS==='web'?'Download encrypted backup':'Share encrypted backup'} disabled={busy||backupPassphrase.length<12}
+        onPress={()=>run(async()=>{
+          const encrypted=await request('privacy/backup',token,{passphrase:backupPassphrase});
+          const content=JSON.stringify(encrypted);
+          if(Platform.OS!=='web'){
+            if(content.length>2_000_000)throw Error('This backup is too large for phone sharing. Download it from the web preview.');
+            await Share.share({message:content,title:'Dhan Folio encrypted backup'});
+          }else{
+            const url=URL.createObjectURL(new Blob([content],{type:'application/json;charset=utf-8'}));
+            const a=document.createElement('a');a.href=url;a.download='Dhan-Folio-backup-'+new Date().toISOString().slice(0,10)+'.json';
+            document.body.appendChild(a);a.click();a.remove();setTimeout(()=>URL.revokeObjectURL(url),1000);
+          }
+          setBackupPassphrase('');
+        })}/>
+      {Platform.OS==='web' ? <Action label={backupName?'Selected '+backupName:'Choose backup file for preview'} onPress={()=>{
+        const input=document.createElement('input');input.type='file';input.accept='.json,application/json';
+        input.onchange=()=>{const file=input.files?.[0];if(file)run(async()=>{
+          if(file.size>40_000_000)throw Error('Choose a backup file smaller than 40 MB.');
+          setBackupText(await file.text());setBackupName(file.name);setBackupPreview(null);
+        });};input.click();
+      }}/> : <><Text style={s.muted}>On this phone, paste encrypted backup JSON for a small-file preview. Use the web preview for larger files.</Text>
+        <TextInput accessibilityLabel="Encrypted backup JSON" multiline style={[s.input,{minHeight:96}]} value={backupText}
+          onChangeText={value=>{setBackupText(value);setBackupPreview(null);}} maxLength={2_000_000}/></>}
+      <Action label="Check backup and show restore preview" disabled={busy||!backupText||backupPassphrase.length<12}
+        onPress={()=>run(async()=>{
+          let backup;try{backup=JSON.parse(backupText);}catch{throw Error('The backup file is not valid JSON.');}
+          const preview=await request('privacy/backup/preview',token,{passphrase:backupPassphrase,backup});
+          setBackupPreview(preview);setBackupPassphrase('');setBackupText('');setBackupName('');
+        })}/>
+      {backupPreview && <View style={s.item}><Text style={s.title}>Backup preview · {backupPreview.sourceEmail}</Text>
+        <Text style={s.muted}>Created {new Date(backupPreview.exportedAt).toLocaleString()}</Text>
+        {Object.entries(backupPreview.counts).filter(([,count])=>count>0).map(([section,count])=><Text key={section} style={s.muted}>{section} · {count}</Text>)}
+        <Text style={s.warning}>{backupPreview.message}</Text></View>}
       {vault.client!=='web' && <Action label={locked?'Disable biometric unlock':'Enable biometric unlock'} onPress={()=>run(async()=>{
         await vault.toggle(!locked);setLocked(!locked);
       })}/>}

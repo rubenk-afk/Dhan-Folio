@@ -1,0 +1,11 @@
+# Encrypted backup and restore preview
+
+This local increment creates an encrypted copy of the same owned records as the [data export](data-export.md). It can decrypt and preview the backup. **There is no restore posting action yet.** Preview never overwrites, deletes or inserts ledger rows.
+
+1. Sign in with a fictional account and open Profile → Personal details and security. Select **Load security status**, then verify your password or authenticator code. Recent verification lasts five minutes on that device.
+2. Enter a new passphrase of 12 to 200 characters and select **Download encrypted backup** on web, or **Share encrypted backup** on Android/iOS. Keep the passphrase separately from the file. The app cannot recover it. The passphrase is sent to the local backend over the lesson's loopback/USB connection and is not saved by the app or included in the file.
+3. To inspect a saved file, choose the backup JSON in the web preview. On a phone, paste the encrypted JSON for a small-file preview. Enter the passphrase and select **Check backup and show restore preview**. The screen shows section counts, the account email and creation time, followed by a clear notice that restore is unavailable. It does not change the account.
+
+Format version 1 uses PBKDF2-HMAC-SHA256 with 310,000 iterations, a new 16-byte salt and a new 12-byte AES-256-GCM nonce for every file. AES-GCM authenticates the ciphertext and header, including version and KDF parameters. The encrypted payload contains the user export; authentication secrets are absent. A 20 MB plaintext cap and a corresponding ciphertext cap limit local memory use. Wrong passphrases, altered files, malformed or oversized input, duplicate IDs and broken owner-owned links fail closed. Preview rejects a backup whose email differs from the signed-in account.
+
+The JSON backup file is encrypted, but it still needs a private storage location. Native sharing and pasted preview are capped at 2 MB; use the web file flow for larger backups. The local preview uses HTTP on loopback and USB forwarding; a hosted deployment needs HTTPS and durable secret management. No hosted provider, physical phone, full data restore or backup recovery drill has been verified.
