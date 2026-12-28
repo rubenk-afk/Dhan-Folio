@@ -14,7 +14,8 @@ function Field({label,value,change,max}) {
   return <><Text style={s.field}>{label}</Text><TextInput accessibilityLabel={label} style={s.input} value={value || ''}
     maxLength={max} onChangeText={change}/></>;
 }
-export default function LedgerManager({initial,token,currency,hidden,run,busy,close,backLabel='Back to dashboard'}) {
+export default function LedgerManager({initial,token,currency,hidden,run,busy,close,
+    offlineLedger,offlineCache,onOfflineChange,refreshOffline,backLabel='Back to dashboard'}) {
   const {s,ink,muted,cream,green,serif,row,spread,palette,onCard,mode:appearanceMode}=useTheme();
   const accounts=initial==='Accounts';
   const [categories,setCategories]=useState([]);
@@ -25,31 +26,70 @@ export default function LedgerManager({initial,token,currency,hidden,run,busy,cl
   const [archived,setArchived]=useState(false);
   const [trashView,setTrashView]=useState(false);
   const [trashConfirm,setTrashConfirm]=useState(false);
+  const [notice,setNotice]=useState('');
   const [search,setSearch]=useState('');
   const [archiveConfirm,setArchiveConfirm]=useState(false);
   async function load(showArchived=archived,showTrash=trashView) {
     const path=accounts?(showArchived?'accounts/archived':'accounts'):(showTrash?'transactions/trash':'transactions');
-    const rows=await request(path,token);
-    if(sixth && !accounts) setCategories(await request('categories',token));
-    if(!accounts) setAccountRows(await request('accounts',token));
+    let rows,offlineFallback=false;
+    try {rows=await request(path,token);}
+    catch(e) {
+      if(e.status!==0 || !offlineCache || accounts) throw e;
+      rows=showTrash?offlineCache.trash:offlineCache.transactions;
+      if(!Array.isArray(rows)) throw Error('Reconnect once to save transaction history for offline review.');
+      offlineFallback=true;
+      setNotice('Offline · showing the last confirmed snapshot. Saved changes appear in the sync queue.');
+    }
+    if(!accounts && !offlineFallback && offlineLedger && offlineCache)
+      onOfflineChange(await offlineLedger.cacheTransactions(offlineCache.owner,showTrash,rows));
+    if(sixth && !accounts) {
+      try {setCategories(offlineFallback?offlineCache.categories:await request('categories',token));}
+      catch(e) {if(e.status!==0 || !offlineCache) throw e;setCategories(offlineCache.categories);}
+    }
+    if(!accounts) {
+      try {setAccountRows(offlineFallback?offlineCache.dashboard.accounts:await request('accounts',token));}
+      catch(e) {if(e.status!==0 || !offlineCache) throw e;setAccountRows(offlineCache.dashboard.accounts);}
+    }
     setItems(rows);setArchived(showArchived);setTrashView(showTrash);setDraft(null);setArchiveConfirm(false);setTrashConfirm(false);
   }
   useEffect(()=>{run(()=>load(false));},[]);
   function edit(key,value){setDraft({...draft,[key]:value});}
+  async function mutate(kind,payload,path,method) {
+    if(offlineCache?.pending.some(entry=>entry.kind && String(entry.id)===String(draft.id)))
+      throw Error('Resolve the earlier saved change to this transaction before editing it again.');
+    try {await request(path,token,payload,method);}
+    catch(e) {
+      if(!offlineLedger || !offlineCache || (e.status!==0 && e.status<500)) throw e;
+      const state=await offlineLedger.enqueueMutation(offlineCache.owner,{kind,id:draft.id,payload});
+      onOfflineChange(state);
+      setNotice('Saved on this device. Confirmed balances stay unchanged until sync succeeds.');
+      return false;
+    }
+    if(refreshOffline) await refreshOffline();
+    setNotice('');
+    return true;
+  }
   async function save(){
-    const name=(accounts?draft.name:draft.description).trim();
+    const name=(accounts?draft.name:draft.description||'').trim();
     if(!name) throw Error('Enter a '+(accounts?'name.':'description.'));
     const path=(accounts?'accounts/':'transactions/')+draft.id;
     const payload=accounts?{name,provider:draft.provider || ''}:{description:name,merchant:draft.merchant || '',note:draft.note || '',expectedRevision:draft.revision};
     const changed=!accounts && ((draft.amountEdit!==undefined && draft.amountEdit!==draft.exactAmount) ||
       draft.sourceAccountId!==draft.originalSourceId || draft.destinationAccountId!==draft.originalDestinationId);
-    if(changed){
+    if(changed || (!accounts && draft.paymentSource==='MANUAL' && offlineLedger)){
       const amount=require('./money').decimal(draft.amountEdit===undefined?draft.exactAmount:draft.amountEdit);
       if(!amount) throw Error('Enter a positive amount with up to two decimal places.');
-      await request(path+'/financial',token,{...payload,expectedRevision:draft.revision,amount,
+      const key=draft.editKey||randomUUID();setDraft({...draft,editKey:key});
+      const applied=await mutate('edit',{...payload,clientOperationId:key,amount,
         sourceAccountId:draft.sourceAccountId,destinationAccountId:draft.destinationAccountId,
-        occurredAt:draft.occurredAt},'PATCH');
-    }else await request(path,token,payload,'PATCH');
+        occurredAt:draft.occurredAt},path+'/financial','PATCH');
+      if(!applied){setDraft(null);return;}
+    }else {
+      if(!accounts && offlineLedger && !token?.accessToken)
+        throw Error('Linked transaction details need an online connection.');
+      await request(path,token,payload,'PATCH');
+      if(refreshOffline) await refreshOffline();
+    }
     await load();
   }
   function money(value){return hidden?'••••••':currency+' '+value;}
@@ -57,13 +97,15 @@ export default function LedgerManager({initial,token,currency,hidden,run,busy,cl
   return <View>
     <Action label={backLabel} disabled={busy} go={close}/>
     <Text style={s.heading}>{accounts?'Manage accounts':'Transaction history'}</Text>
+    {!!notice && <Text accessibilityRole="alert" style={s.muted}>{notice}</Text>}
     {draft && trashView ? <>
       <Text style={s.title}>{draft.description || 'Transaction'} · {draft.type}</Text>
       <Text style={s.muted}>{money(draft.amount)} · Removed {new Date(draft.deletedAt).toLocaleDateString()}</Text>
       <Action label="Restore transaction" disabled={busy} go={()=>run(async()=>{
         const key=draft.restoreKey || randomUUID();setDraft({...draft,restoreKey:key});
-        await request('transactions/'+draft.id+'/restore',token,
-          {expectedRevision:draft.revision,clientOperationId:key},'POST');await load(false,true);
+        if(await mutate('restore',{expectedRevision:draft.revision,clientOperationId:key},
+          'transactions/'+draft.id+'/restore','POST')) await load(false,true);
+        else setDraft(null);
       })}/>
       <Action label="Back to list" disabled={busy} go={()=>setDraft(null)}/>
     </> : draft ? <>
@@ -98,8 +140,11 @@ export default function LedgerManager({initial,token,currency,hidden,run,busy,cl
         {!accounts&&<Action label={trashConfirm?'Confirm move to trash':'Move to trash'} disabled={busy} go={()=>{
           if(!trashConfirm){setTrashConfirm(true);return;}
           const key=draft.deleteKey||randomUUID();setDraft({...draft,deleteKey:key});
-          run(async()=>{await request('transactions/'+draft.id,token,
-            {expectedRevision:draft.revision,clientOperationId:key},'DELETE');await load(false,false);});
+          run(async()=>{
+            if(await mutate('trash',{expectedRevision:draft.revision,clientOperationId:key},
+              'transactions/'+draft.id,'DELETE')) await load(false,false);
+            else setDraft(null);
+          });
         }}/> }
         {accounts && (Number(draft.exactBalance)===0 ? <Action label={archiveConfirm?'Confirm archive':'Archive account'} disabled={busy}
           go={()=>archiveConfirm?run(async()=>{await request('accounts/'+draft.id,token,null,'DELETE');await load();}):setArchiveConfirm(true)}/> :

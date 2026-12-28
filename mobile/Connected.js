@@ -425,18 +425,22 @@ export default function Connected({practice}) {
         <Text accessibilityLiveRegion="polite" style={s.title}>{syncStatus}</Text>
         <Text style={s.muted}>Confirmed balances saved {new Date(cache.savedAt).toLocaleString()}. Pending entries are shown below.</Text>
         <Button label="Sync now" style={s.link} disabled={busy} onPress={()=>run(syncOffline)}><Text style={s.linkText}>Sync now</Text></Button>
-        {cache.pending.map(entry=><View key={entry.payload.clientRequestId} style={s.item}>
-          <Text style={s.title}>{entry.payload.description} · {hidden?'••••':currency+' '+entry.payload.amount}</Text>
-          <Text style={s.muted}>{entry.payload.type} · {entry.status==='blocked'?'Rejected · '+entry.error:'Waiting for server confirmation'}</Text>
+        {cache.pending.map(entry=>{const entryKey=entry.payload.clientRequestId||entry.payload.clientOperationId;
+          const original=entry.kind && [...(cache.transactions||[]),...(cache.trash||[])].find(row=>row.id===entry.id);
+          return <View key={entryKey} style={s.item}>
+          <Text style={s.title}>{entry.kind?`${entry.kind==='edit'?'Edit':entry.kind==='trash'?'Trash':'Restore'} · ${original?.description||'Transaction #'+entry.id}`:
+            entry.payload.description+' · '+(hidden?'••••':currency+' '+entry.payload.amount)}</Text>
+          <Text style={s.muted}>{entry.kind?'Revision '+entry.payload.expectedRevision:entry.payload.type} · {entry.status==='blocked'?'Needs review · '+entry.error:'Waiting for server confirmation'}</Text>
+          {entry.latest && <Text style={s.muted}>Server now shows revision {entry.latest.revision} · {entry.latest.description} · {hidden?'••••':currency+' '+entry.latest.amount}. Remove this queued change, refresh and make a new edit if still needed.</Text>}
           {entry.status==='blocked' && <>
-            <Button label="Retry rejected entry" disabled={busy} style={s.link} onPress={()=>run(async()=>{
-              displayCache(await offline.resolve(cache.owner,entry.payload.clientRequestId,false));await syncOffline();
-            })}><Text style={s.linkText}>Retry after resolving the issue</Text></Button>
+            {![404,409,410].includes(entry.code) && <Button label="Retry rejected entry" disabled={busy} style={s.link} onPress={()=>run(async()=>{
+              displayCache(await offline.resolve(cache.owner,entryKey,false));await syncOffline();
+            })}><Text style={s.linkText}>Retry after resolving the issue</Text></Button>}
             <Button label="Remove rejected entry" disabled={busy} style={s.link} onPress={()=>run(async()=>{
-              displayCache(await offline.resolve(cache.owner,entry.payload.clientRequestId,true));
+              displayCache(await offline.resolve(cache.owner,entryKey,true));
             })}><Text style={s.linkText}>Remove rejected entry</Text></Button>
           </>}
-        </View>)}
+        </View>})}
       </View>}
       {token && !linking && !!error && <Text accessibilityRole="alert" style={s.warning}>{error}</Text>}
       {recurringLesson && token && tab==='Home' && !form && !editing && !management && plans.some(p=>p.reminderDue) &&
@@ -476,7 +480,10 @@ export default function Connected({practice}) {
         <Button label="Monthly report" style={s.primary} disabled={busy} onPress={()=>setManagement('Report')}><Text style={s.primaryText}>Monthly report</Text></Button>
         <Button label="Categories and budgets" style={s.link} disabled={busy} onPress={()=>setManagement('Budgets')}><Text style={s.linkText}>Categories and budgets</Text></Button>
         <Button label="Shared expenses" style={s.link} disabled={busy} onPress={()=>setManagement('Groups')}><Text style={s.linkText}>Shared expenses</Text></Button>
-      </> : management==='Recurring' ? <RecurringPlans {...{token,currency,hidden,run,busy}} owner={profile.id} onUpdate={setPlans} close={()=>run(leaveSection)}/> : management==='UPI' ? <UpiReview {...{token,currency,run,busy}} close={()=>run(leaveSection)} backLabel={tab==='Activity'?'Back to Home':'Back to '+tab}/> : management==='Groups' ? <GroupBook {...{token,currency,hidden,run,busy}} close={()=>run(leaveSection)} backLabel={tab==='Activity'?'Back to Home':'Back to '+tab}/> : management==='Report' ? <MonthlyReport {...{token,currency,hidden,run,busy}} close={()=>run(leaveSection)} backLabel={tab==='Activity'?'Back to Home':'Back to '+tab}/> : management==='Budgets' ? <BudgetManager {...{token,currency,hidden,run,busy}} close={()=>run(leaveSection)} backLabel={tab==='Activity'?'Back to Home':'Back to '+tab}/> : management ? <LedgerManager key={management} initial={management} {...{token,currency,hidden,run,busy}} close={()=>run(leaveSection)} backLabel={tab==='Activity'?'Back to Home':'Back to '+tab}/> : data ? <>
+      </> : management==='Recurring' ? <RecurringPlans {...{token,currency,hidden,run,busy}} owner={profile.id} onUpdate={setPlans} close={()=>run(leaveSection)}/> : management==='UPI' ? <UpiReview {...{token,currency,run,busy}} close={()=>run(leaveSection)} backLabel={tab==='Activity'?'Back to Home':'Back to '+tab}/> : management==='Groups' ? <GroupBook {...{token,currency,hidden,run,busy}} close={()=>run(leaveSection)} backLabel={tab==='Activity'?'Back to Home':'Back to '+tab}/> : management==='Report' ? <MonthlyReport {...{token,currency,hidden,run,busy}} close={()=>run(leaveSection)} backLabel={tab==='Activity'?'Back to Home':'Back to '+tab}/> : management==='Budgets' ? <BudgetManager {...{token,currency,hidden,run,busy}} close={()=>run(leaveSection)} backLabel={tab==='Activity'?'Back to Home':'Back to '+tab}/> : management ? <LedgerManager key={management} initial={management} {...{token,currency,hidden,run,busy}}
+        offlineLedger={offlineLesson?offline:null} offlineCache={offlineLesson?cache:null}
+        onOfflineChange={displayCache} refreshOffline={offlineLesson?syncOffline:null}
+        close={()=>run(leaveSection)} backLabel={tab==='Activity'?'Back to Home':'Back to '+tab}/> : data ? <>
         {!!legacyEmail && <Button label="Link Supabase" style={s.link} disabled={busy} onPress={beginLink}>
           <Text style={s.linkText}>Link Supabase by email code</Text></Button>}
         {linked && <Text style={{color:green}}>Linked. Next time, sign in with an email code.</Text>}

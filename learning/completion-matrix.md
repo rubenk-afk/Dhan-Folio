@@ -1,6 +1,6 @@
 # Dhan Folio product completion matrix
 
-This is the code-level status after the connected transaction correction increment. “Done locally” means implemented and covered by local automated or browser checks. It does not mean production ready or tested on the OnePlus. The product is **not complete**.
+This is the code-level status after the offline transaction correction increment. “Done locally” means implemented and covered by local automated or browser checks. It does not mean production ready or tested on the OnePlus. The product is **not complete**.
 
 | Requirement | Status | Evidence / next work |
 | --- | --- | --- |
@@ -10,7 +10,7 @@ This is the code-level status after the connected transaction correction increme
 | Shared expenses and group settlements | Done locally | Lesson 8 backend and UI; on-device and real reimbursement checks remain open. |
 | UPI SMS/notification detection and duplicate review | Done locally in code | Local simulated UPI test passes; Android permission and alert delivery need device testing. |
 | UPI external handoff and camera QR | Implemented locally, device pending | QR-only camera, typed ID and paste, supported fields retained, pending draft and manual review. External app compatibility, camera and cancel-return need OnePlus testing. Some provider-specific signed/dynamic QR fields are intentionally unsupported until validated. |
-| Offline transaction creation and automatic sync | Done locally for new entries | Durable queue and retry tests. Offline edit/delete/restore, cross-device conflict resolution and reauthentication policy remain open. |
+| Offline transaction creation and automatic sync | Done locally for recent manual entries | Durable queue now saves creation, edits, trash and restore against the last 100 active/trash snapshots. Stable operation IDs, backend revisions and conflict review prevent duplicate movements and blind overwrites. Multi-device conflicts require manual discard/re-edit; live phone and hosted auth tests remain open. |
 | Connected manual transaction correction and trash | Done locally for unlinked manual entries | Revision checked amount/account changes; 30-day trash, restore and balance reversal. Linked UPI, refunded, shared and recurring records require dedicated correction workflows. |
 | Recurring transactions and reminders | Done locally | Lesson 11 tests and Android bundle; actual notification delivery, timezone and clock behavior need device tests. |
 | Account reconciliation and CSV comparison | Partial | Backend account reconciliation exists. CSV import/matching UI and unmatched-row review are open. |
@@ -20,4 +20,4 @@ This is the code-level status after the connected transaction correction increme
 | AWS hosting | Prepared only | Static build/config/cost guide. Needs approved account, region, domain, backend/database quote, access scope and deployment plus hosted auth test. |
 | Personal release | Not complete | OnePlus tests, native permission/policy review, accessibility, backup restore drill, device clock/recovery tests and production security review. |
 
-Next coherent increments: revision-aware offline edit/delete/restore with a cached transaction snapshot and conflict review; budget rollover/forecast with refund regressions; CSV comparison and export/backup; loans/goals and security lifecycle. Each needs dedicated backend and UI tests before a release claim.
+Next coherent increments: budget rollover/forecast with refund regressions; CSV comparison and export/backup; loans/goals and security lifecycle. Each needs dedicated backend and UI tests before a release claim.

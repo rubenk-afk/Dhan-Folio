@@ -495,11 +495,23 @@ public class TransactionService {
     @Transactional
     public void updateFinancial(Long userId, Long transactionId,
             com.pennypilot.dto.UpdateFinancialTransactionRequest request) {
+        if(request.expectedRevision()==null)
+            throw new ResponseStatusException(HttpStatus.BAD_REQUEST,"Expected transaction revision is required");
         User user=entityManager.find(User.class,userId,LockModeType.PESSIMISTIC_WRITE);
         if(user==null) throw new ResponseStatusException(HttpStatus.UNAUTHORIZED,"User not found");
         Transaction txn=entityManager.find(Transaction.class,transactionId,LockModeType.PESSIMISTIC_WRITE);
         if(txn==null || !txn.getUser().getId().equals(userId))
             throw new ResponseStatusException(HttpStatus.NOT_FOUND,"Transaction not found");
+        String key=request.clientOperationId()==null?null:request.clientOperationId().toString();
+        String fingerprint=key==null?null:com.pennypilot.util.RequestFingerprint.of(
+                request.expectedRevision(),request.amount(),request.sourceAccountId(),
+                request.destinationAccountId(),request.description(),request.occurredAt(),
+                request.merchant(),request.note());
+        if(key!=null && key.equals(txn.getLastEditKey())) {
+            if(fingerprint.equals(txn.getLastEditFingerprint()) &&
+                    txn.getRevision()==request.expectedRevision()+1) return;
+            throw new ResponseStatusException(HttpStatus.CONFLICT,"Operation was replayed after this transaction changed");
+        }
         if(request.expectedRevision()!=txn.getRevision())
             throw new ResponseStatusException(HttpStatus.CONFLICT,"Transaction changed; refresh before editing");
         if(!"MANUAL".equals(txn.getPaymentSource()) || hasFinancialLinks(transactionId))
@@ -538,6 +550,7 @@ public class TransactionService {
         if(request.occurredAt()!=null)txn.setOccurredAt(validatedDate(request.occurredAt()));
         txn.setMerchant(optionalText(request.merchant(),120));
         txn.setNote(optionalText(request.note(),500));
+        if(key!=null) { txn.setLastEditKey(key);txn.setLastEditFingerprint(fingerprint); }
     }
 
     private boolean hasFinancialLinks(Long id) {

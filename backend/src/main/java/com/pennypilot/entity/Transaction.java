@@ -24,12 +24,20 @@ public class Transaction {
     private String lastDeleteKey;
     @Column(name="last_restore_key",length=36)
     private String lastRestoreKey;
+    @Column(name="last_edit_key",length=36)
+    private String lastEditKey;
+    @Column(name="last_edit_fingerprint",length=64)
+    private String lastEditFingerprint;
     public Instant getDeletedAt() { return deletedAt; }
     public void setDeletedAt(Instant value) { deletedAt=value; }
     public String getLastDeleteKey() { return lastDeleteKey; }
     public void setLastDeleteKey(String value) { lastDeleteKey=value; }
     public String getLastRestoreKey() { return lastRestoreKey; }
     public void setLastRestoreKey(String value) { lastRestoreKey=value; }
+    public String getLastEditKey() { return lastEditKey; }
+    public void setLastEditKey(String value) { lastEditKey=value; }
+    public String getLastEditFingerprint() { return lastEditFingerprint; }
+    public void setLastEditFingerprint(String value) { lastEditFingerprint=value; }
 
 
     @Enumerated(EnumType.STRING)

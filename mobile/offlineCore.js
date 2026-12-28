@@ -1,4 +1,5 @@
 // Network calls use the existing transaction API. Every queued payload is immutable.
+const validExpiry=value=>Number.isFinite(Date.parse(value)) && Date.parse(value)>Date.now();
 class OfflineLedger {
   constructor(storage, api, exclusive = action => action()) {
     this.storage = storage;
@@ -11,14 +12,17 @@ class OfflineLedger {
       const profile = await this.api.request('profile', session);
       const sessions = await this.api.request('profile/sessions', session);
       const current = sessions.find(row => row.id === session.sessionId);
-      if (!current || !profile.onboarded) throw Error('Finish setup online before using offline transactions.');
+      if (!current || !validExpiry(current.expiresAt) || !profile.onboarded)
+        throw Error('Finish setup and sign in online before using offline transactions.');
       const owner = profile.id;
       if (!owner) throw Error('Update the backend before enabling offline transactions.');
       const cached = await this.storage.read(this.key(owner));
-      const [dashboard, categories] = await Promise.all([
-        this.api.dashboard(session), this.api.request('categories', session)
+      const [dashboard, categories, transactions, trash] = await Promise.all([
+        this.api.dashboard(session), this.api.request('categories', session),
+        this.api.request('transactions', session), this.api.request('transactions/trash', session)
       ]);
-      const state = {owner, profile, dashboard, categories, pending:cached?.pending || [],
+      const state = {owner, profile, dashboard, categories,
+        transactions:transactions.slice(0,100), trash:trash.slice(0,100), pending:cached?.pending || [],
         savedAt:Date.now()};
       await this.storage.write(this.key(owner), state);
       await this.storage.write('active', {owner, sessionId:session.sessionId, expiresAt:current.expiresAt});
@@ -28,18 +32,31 @@ class OfflineLedger {
   async offline() {
     return this.exclusive(async () => {
       const hint = await this.storage.read('active');
-      if (!hint || Date.parse(hint.expiresAt) <= Date.now()) return null;
+      if (!hint || !validExpiry(hint.expiresAt)) return null;
       const state = await this.storage.read(this.key(hint.owner));
       return state && Date.now() >= state.savedAt - 60000 ? {session:{sessionId:hint.sessionId}, state} : null;
     });
   }
   async read(owner) { return this.storage.read(this.key(owner)); }
+  async cacheTransactions(owner,showTrash,rows) {
+    return this.exclusive(async()=>{
+      const state=await this.verifiedState(owner);
+      const next={...state,[showTrash?'trash':'transactions']:rows.slice(0,100)};
+      await this.storage.write(this.key(owner),next);
+      return next;
+    });
+  }
+  async verifiedState(owner) {
+    const hint = await this.storage.read('active');
+    if (!hint || hint.owner !== owner || !validExpiry(hint.expiresAt))
+      throw Error('Sign in online before saving another offline entry.');
+    const state=await this.read(owner);
+    if(!state || state.owner!==owner) throw Error('Reconnect before saving an offline entry.');
+    return state;
+  }
   async enqueue(owner, payload) {
     return this.exclusive(async () => {
-      const hint = await this.storage.read('active');
-      if (!hint || hint.owner !== owner || Date.parse(hint.expiresAt) <= Date.now())
-        throw Error('Sign in online before saving another offline entry.');
-      const state = await this.read(owner);
+      const state = await this.verifiedState(owner);
       const existing = state.pending.find(row => row.payload.clientRequestId === payload.clientRequestId);
       if (existing) {
         if (JSON.stringify(existing.payload) !== JSON.stringify(payload)) throw Error('This entry already has saved details.');
@@ -51,19 +68,67 @@ class OfflineLedger {
       return next;
     });
   }
+  async enqueueMutation(owner, mutation) {
+    return this.exclusive(async () => {
+      const state=await this.verifiedState(owner);
+      const {kind,id,payload}=mutation;
+      if(!['edit','trash','restore'].includes(kind) || !Number.isSafeInteger(Number(id)) || Number(id)<=0 ||
+          !payload?.clientOperationId || !Number.isSafeInteger(payload.expectedRevision) || payload.expectedRevision<0)
+        throw Error('Invalid offline correction.');
+      const key=String(payload.clientOperationId);
+      const saved=state.pending.find(row=>row.payload.clientOperationId===key);
+      if(saved) {
+        if(JSON.stringify(saved)!==JSON.stringify({kind,id,payload,status:'queued'}))
+          throw Error('This operation ID already has saved details.');
+        return state;
+      }
+      if(state.pending.some(row=>row.kind && String(row.id)===String(id)))
+        throw Error('Sync or resolve the earlier change to this transaction first.');
+      if(state.pending.length>=100) throw Error('Sync your 100 pending entries before adding more.');
+      const record=(kind==='restore'?state.trash:state.transactions)?.find(row=>String(row.id)===String(id));
+      if(!record || record.revision!==payload.expectedRevision)
+        throw Error('This transaction is not in the saved snapshot. Reconnect and review it first.');
+      if(kind!=='restore' && record.paymentSource!=='MANUAL')
+        throw Error('Only ordinary manual transactions can be corrected offline.');
+      if(kind==='edit' && (!/^(?:0|[1-9]\d{0,16})(?:\.\d{1,2})?$/.test(String(payload.amount)) ||
+          Number(payload.amount)<=0 || !String(payload.description||'').trim()))
+        throw Error('Enter a positive amount and description before saving.');
+      const entry=JSON.parse(JSON.stringify({kind,id,payload,status:'queued'}));
+      const next={...state,pending:[...state.pending,entry]};
+      await this.storage.write(this.key(owner),next);
+      return next;
+    });
+  }
   async sync(owner, session) {
     return this.exclusive(async () => {
       const identity = await this.api.request('profile', session);
       if (identity.id !== owner) throw Error('Sign in to the original account to sync these entries.');
+      const sessions=await this.api.request('profile/sessions',session);
+      const current=sessions.find(row=>row.id===session.sessionId);
+      if(!current || !validExpiry(current.expiresAt))
+        throw Object.assign(Error('Sign in again before syncing saved changes.'),{status:401});
       let state = await this.read(owner);
       for (const entry of state.pending) {
         if (entry.status === 'blocked') break;
         try {
-          await this.api.record(session, entry.payload);
+          if(!entry.kind) await this.api.record(session,entry.payload);
+          else {
+            const path='transactions/'+entry.id;
+            await this.api.request(entry.kind==='edit'?path+'/financial':entry.kind==='restore'?path+'/restore':path,
+              session,entry.payload,entry.kind==='edit'?'PATCH':entry.kind==='trash'?'DELETE':'POST');
+          }
         } catch (error) {
           if (error.status >= 400 && error.status < 500 && error.status !== 401 && error.status !== 429) {
+            let latest=null;
+            if(entry.kind && error.status===409) {
+              try {latest=await this.api.request('transactions/'+entry.id,session);}
+              catch(e) {if(e.status===404) {
+                try {latest=(await this.api.request('transactions/trash',session)).find(row=>String(row.id)===String(entry.id))||null;}
+                catch(_) { /* Keep the queued request for manual review. */ }
+              }}
+            }
             state = {...state, pending:state.pending.map(row => row === entry ?
-              {...row, status:'blocked', error:error.message} : row)};
+              {...row, status:'blocked', error:error.message, code:error.status, latest} : row)};
             await this.storage.write(this.key(owner), state);
             return state;
           }
@@ -72,19 +137,23 @@ class OfflineLedger {
         state = {...state, pending:state.pending.filter(row => row !== entry)};
         await this.storage.write(this.key(owner), state);
       }
-      const [dashboard, categories] = await Promise.all([
-        this.api.dashboard(session), this.api.request('categories', session)
+      const [dashboard, categories, transactions, trash] = await Promise.all([
+        this.api.dashboard(session), this.api.request('categories', session),
+        this.api.request('transactions', session),this.api.request('transactions/trash',session)
       ]);
-      state = {...state, dashboard, categories, profile:identity, savedAt:Date.now()};
+      state = {...state, dashboard, categories, transactions:transactions.slice(0,100),
+        trash:trash.slice(0,100), profile:identity, savedAt:Date.now()};
       await this.storage.write(this.key(owner), state);
       return state;
     });
   }
   async resolve(owner, id, discard) {
     return this.exclusive(async () => {
-      const state = await this.read(owner);
-      const entry = state.pending.find(row => row.payload.clientRequestId === id);
+      const state = await this.verifiedState(owner);
+      const entry = state.pending.find(row => (row.payload.clientRequestId || row.payload.clientOperationId) === id);
       if (!entry || entry.status !== 'blocked') throw Error('Only a rejected entry can be retried or removed.');
+      if(!discard && entry.kind && [404,409,410].includes(entry.code))
+        throw Error('Review the latest server entry and make a new change. This saved operation cannot overwrite it.');
       const pending = discard ? state.pending.filter(row => row !== entry) :
         state.pending.map(row => row === entry ? {...row, status:'queued', error:undefined} : row);
       const next = {...state, pending};

@@ -11,5 +11,13 @@ public record UpdateFinancialTransactionRequest(
         @NotBlank @Size(max=255) String description,
         java.time.Instant occurredAt,
         @Size(max=120) String merchant,
-        @Size(max=500) String note
-) {}
+        @Size(max=500) String note,
+        java.util.UUID clientOperationId
+) {
+    public UpdateFinancialTransactionRequest(Long expectedRevision, BigDecimal amount,
+            Long sourceAccountId, Long destinationAccountId, String description,
+            java.time.Instant occurredAt, String merchant, String note) {
+        this(expectedRevision,amount,sourceAccountId,destinationAccountId,description,
+                occurredAt,merchant,note,null);
+    }
+}

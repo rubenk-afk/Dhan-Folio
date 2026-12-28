@@ -322,6 +322,26 @@ class FinancialIntegrityTests extends MySqlIntegrationTest {
         amount("5",money(wallet));
     }
 
+    @Test void financialEditReplayReturnsOnceAndRejectsChangedPayloadOrOtherDevice() {
+        Long id=expense("10");UUID operation=UUID.randomUUID();
+        var edit=new UpdateFinancialTransactionRequest(0L,new BigDecimal("15"),bank,null,
+                "Revised purchase",null,null,null,operation);
+        transactions.updateFinancial(user,id,edit);amount("85",money(bank));
+        transactions.updateFinancial(user,id,edit);amount("85",money(bank));
+        assertEquals(1,transactions.getTransactionById(user,id).getRevision());
+        status(409,()->transactions.updateFinancial(user,id,new UpdateFinancialTransactionRequest(
+                0L,new BigDecimal("20"),bank,null,"Revised purchase",null,null,null,operation)));
+        status(409,()->transactions.updateFinancial(user,id,new UpdateFinancialTransactionRequest(
+                0L,new BigDecimal("15"),bank,null,"Other device",null,null,null,UUID.randomUUID())));
+        status(404,()->transactions.updateFinancial(other,id,edit));
+        amount("85",money(bank));
+        var later=new com.pennypilot.dto.UpdateTransactionRequest();
+        later.setDescription("Changed after the replay");later.setExpectedRevision(1L);
+        transactions.updateTransaction(user,id,later);
+        status(409,()->transactions.updateFinancial(user,id,edit));
+        amount("85",money(bank));
+    }
+
     @Test void linkedRefundBlocksFinancialEditWithoutChangingBalances() {
         Long id=expense("10");refunds.createRefund(user,id,refund("2"));
         BigDecimal before=money(bank);

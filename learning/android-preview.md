@@ -1,6 +1,6 @@
 # Android preview build
 
-The current transaction correction APK is **Dhan-Folio-Android-Transactions-Preview.apk**, beside the project folder. The QR, appearance and earlier known-good APKs are retained. It includes the app's JavaScript, the native UPI module and the notification library. Metro is unnecessary for this build. It connects to the local Spring backend at http://127.0.0.1:8092 through USB forwarding.
+The current offline correction APK is **Dhan-Folio-Android-Offline-Corrections-Preview.apk**, beside the project folder. The connected transaction, QR, appearance and earlier known-good APKs are retained. It includes the app's JavaScript, the native UPI module and the notification library. Metro is unnecessary for this build. It connects to the local Spring backend at http://127.0.0.1:8092 through USB forwarding.
 
 1. Start **Start Lesson 11.command** on the Mac.
 2. Connect the OnePlus 11R over USB. Enable USB debugging on the phone and approve its debugging prompt.
@@ -36,3 +36,7 @@ The UPI handoff preview adds a pending local draft and explicit bank-check step;
 ## Transaction correction update verification
 
 The new ARM64 APK passed Gradle release compilation and lint. It retains package `dev.dhanfolio.lesson`, versionCode `1`, and the same v2 signing certificate SHA-256 `fac61745dc0903786fb9ede62a962b399f7348f0bb6f899b8332667591033b9c`; Android can install it as an update with `adb install -r`. It contains `assets/index.android.bundle`. SHA-256: `9d646d09f9859dfb66d331cf0531e62ac751a68cb7c6e5084c12dd067b385b57`. The 97 backend and 24 JavaScript tests passed. No phone was attached, so data preservation after install, camera, UPI and notifications still need device checks. Use only fictional entries, and review an ordinary manual expense in **Activity → Transaction history**: edit its amount/account, move it to trash, then restore it. The prior APKs remain available for comparison.
+
+## Offline correction update verification
+
+The new **Dhan-Folio-Android-Offline-Corrections-Preview.apk** passed release compilation and lint. It retains package `dev.dhanfolio.lesson`, versionCode `1`, the same v2 signing certificate SHA-256 `fac61745dc0903786fb9ede62a962b399f7348f0bb6f899b8332667591033b9c`, ARM64 libraries and `assets/index.android.bundle`. SHA-256: `f5c6526d07091e6a5aee1dc4676348716d77526700b08eba3e921e9b2333eced`. The final isolated MySQL suite passed 98 tests; 29 JavaScript tests and the static web export passed. The local web sign-in and practice entry points loaded. The connected transaction UI could not be exercised there without an authenticated running lesson server. No Android phone was attached, so installation, offline handoff, local data preservation, UPI and notifications remain to be checked on the OnePlus. Follow [the offline correction walkthrough](14-offline-corrections.md) with fictional data.
