@@ -21,6 +21,10 @@ public class CreateAccountRequest {
 
     @Size(max = 120)
     private String provider;
+    @Pattern(regexp="INR|USD|EUR|GBP|AED")
+    private String currency;
+    public String getCurrency(){return currency;}
+    public void setCurrency(String value){currency=value;}
 
     public String getProvider() { return provider; }
     public void setProvider(String provider) { this.provider = provider; }

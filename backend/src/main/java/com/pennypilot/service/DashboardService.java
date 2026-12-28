@@ -23,7 +23,7 @@ public class DashboardService {
     }
 
     // Decimal strings preserve the full DECIMAL(19,2) range in JavaScript.
-    public record Balance(String id, String name, AccountType type, String balance) {}
+    public record Balance(String id, String name, AccountType type, String currency, String balance) {}
     public record Activity(String id, TransactionType type, String description, String amount,
                            Instant occurredAt, String sourceId, String destinationId) {}
     public record Snapshot(String total, List<Balance> accounts, List<Activity> recent) {}
@@ -32,9 +32,10 @@ public class DashboardService {
     public Snapshot load(long userId) {
         var active = accounts.findByUser_IdAndArchivedFalse(userId);
         // Balances already include transfers, refunds and reconciliations.
-        var total = active.stream().map(a -> a.getBalance()).reduce(BigDecimal.ZERO, BigDecimal::add);
+        boolean mixed=active.stream().anyMatch(a->!a.getCurrency().equals(a.getUser().getLedgerCurrency()));
+        var total = mixed?null:active.stream().map(a -> a.getBalance()).reduce(BigDecimal.ZERO, BigDecimal::add);
         var balances = active.stream()
-                .map(a -> new Balance(a.getId().toString(), a.getName(), a.getType(), money(a.getBalance())))
+                .map(a -> new Balance(a.getId().toString(), a.getName(), a.getType(), a.getCurrency(), money(a.getBalance())))
                 .sorted(Comparator.comparing(Balance::name).thenComparing(Balance::id))
                 .toList();
         var recent = transactions.findTop20ByUser_IdOrderByOccurredAtDescIdDesc(userId).stream()
@@ -43,7 +44,7 @@ public class DashboardService {
                         t.getSourceAccount() == null ? null : t.getSourceAccount().getId().toString(),
                         t.getDestinationAccount() == null ? null : t.getDestinationAccount().getId().toString()))
                 .toList();
-        return new Snapshot(money(total), balances, recent);
+        return new Snapshot(total==null?null:money(total), balances, recent);
     }
 
     private static String money(BigDecimal value) {

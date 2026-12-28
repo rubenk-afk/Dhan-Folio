@@ -77,18 +77,19 @@ public class ProfileController {
         } else {
             if ("Cash".equalsIgnoreCase(input.bankName().strip()))
                 throw new ResponseStatusException(HttpStatus.BAD_REQUEST, "Choose a distinct bank name");
-            opening(user, AccountType.BANK, input.bankName().strip(), input.bankBalance());
-            opening(user, AccountType.CASH, "Cash", input.cashBalance());
+            opening(user, AccountType.BANK, input.bankName().strip(), input.bankBalance(),input.currency());
+            opening(user, AccountType.CASH, "Cash", input.cashBalance(),input.currency());
             user.completeSetup(input.currency());
         }
         return updatePreferences(user, input.preferences());
     }
 
-    private void opening(User user, AccountType type, String name, BigDecimal balance) {
+    private void opening(User user, AccountType type, String name, BigDecimal balance,String currency) {
         var request = new CreateAccountRequest();
         request.setName(name);
         request.setType(type);
         request.setInitialBalance(balance);
+        request.setCurrency(currency);
         accountService.createAccount(user.getId(), request);
     }
 

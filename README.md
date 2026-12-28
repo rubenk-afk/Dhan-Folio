@@ -1,5 +1,7 @@
 # Dhan Folio · Lesson 11
 
+[Manual currency transfer walkthrough](learning/18-currency-transfers.md) explains account currencies, exact amounts, rates, fees and report limits.
+
 [Loans and savings goals walkthrough](learning/17-loans-and-savings-goals.md) explains principal movements, repayments and account-based goal progress.
 
 [Personal cost and statement comparison walkthrough](learning/16-personal-cost-and-csv.md) explains purchase-month share reporting, CSV paste review and ledger export.

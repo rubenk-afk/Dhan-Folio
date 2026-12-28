@@ -49,6 +49,10 @@ public class AccountService {
 
         account.setName(request.getName().trim());
         account.setType(request.getType());
+        String currency=request.getCurrency()==null?user.getLedgerCurrency():request.getCurrency();
+        if(!java.util.Set.of("INR","USD","EUR","GBP","AED").contains(currency))
+            throw new ResponseStatusException(HttpStatus.BAD_REQUEST,"Unsupported account currency");
+        account.setCurrency(currency);
         account.setBalance(request.getInitialBalance());
         account.setOpeningBalance(request.getInitialBalance());
         account.setProvider(normalizeProvider(request.getProvider()));
@@ -73,7 +77,7 @@ public class AccountService {
     }
 
     private AccountResponse response(Account account) {
-        return new AccountResponse(account.getId(), account.getName(), account.getType(), account.getBalance(),
+        return new AccountResponse(account.getId(), account.getName(), account.getType(), account.getCurrency(), account.getBalance(),
                 account.getProvider(), account.getOpeningBalance(), account.getCreatedAt(), account.isArchived());
     }
 

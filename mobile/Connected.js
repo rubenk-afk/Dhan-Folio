@@ -21,6 +21,7 @@ import GroupBook from './GroupBook';
 import MonthlyReport from './MonthlyReport';
 import StatementReview from './StatementReview';
 import LoanGoalManager from './LoanGoalManager';
+import FxTransferManager from './FxTransferManager';
 import BudgetManager from './BudgetManager';
 import LedgerManager from './LedgerManager';
 import ProfileForm from './ProfileForm';
@@ -80,7 +81,7 @@ function Home({currency,data, hidden, hide, start, busy,viewActivity}) {
     INCOME:['Income','arrow-down-left',palette.incomeBackground,green],
     TRANSFER:['Transfer','repeat',palette.transferBackground,ink]
   };
-  const money = value => hidden ? '••••••' : currency==='INR'?rupees(value):currency+' '+value;
+  const money = (value,unit=currency) => hidden ? '••••••' : value===null?'Separate currencies':unit==='INR'?rupees(value):unit+' '+value;
   const accountName = id => data.accounts.find(a=>a.id===id)?.name || 'Archived account';
   return <>
     <View style={s.card}>
@@ -88,7 +89,7 @@ function Home({currency,data, hidden, hide, start, busy,viewActivity}) {
         {Array.from({length:9},(_,i)=><View key={i} style={[s.orbit,{width:150+i*18,height:150+i*18,right:-80-i*7,top:-85-i*9}]}/>)}
       </View>
       <View style={spread}>
-        <Text style={s.balanceLabel}>Total balance · {currency}</Text>
+        <Text style={s.balanceLabel}>{data.total===null?'Balances by currency':'Total balance · '+currency}</Text>
         <Button label={hidden?'Show amounts':'Hide amounts'} style={s.mini} onPress={()=>hide(!hidden)}>
           <Feather name={hidden?'eye-off':'eye'} size={18} color={onCard}/>
         </Button>
@@ -119,7 +120,7 @@ function Home({currency,data, hidden, hide, start, busy,viewActivity}) {
         <View style={s.circle}><Feather name={icons[a.type]} size={17} color={ink}/></View>
         <View style={{flex:1}}><Text style={s.title}>{a.name}</Text>
           {a.name!==types[a.type] && <Text style={s.muted}>{types[a.type]}</Text>}</View>
-        <Text style={[s.title,{maxWidth:'63%'}]}>{money(a.balance)}</Text>
+        <Text style={[s.title,{maxWidth:'63%'}]}>{money(a.balance,a.currency||currency)}</Text>
       </View>)}
     <View style={[spread,{marginTop:24,marginBottom:8}]}>
       <Text style={s.section}>Recent activity</Text>
@@ -275,14 +276,14 @@ export default function Connected({practice}) {
   }
   function begin(type,categories) {
     setError('');
-    setForm({type, categories, occurredAt:new Date().toISOString(), name:'', value:'', accountType:'BANK', from:data.accounts[0]?.id,
+    setForm({type, categories, occurredAt:new Date().toISOString(), name:'', value:'', accountType:'BANK', accountCurrency:currency, from:data.accounts.find(a=>(a.currency||currency)===currency)?.id,
       to:data.accounts[type==='TRANSFER'?1:0]?.id, requestId:randomUUID()});
   }
   async function save() {
     if (isAccount) {
       const initialBalance = decimal(form.value,true);
       if (!form.name.trim() || !initialBalance) throw new Error('Enter a name and opening balance of zero or more.');
-      try {await api.createAccount(token,{name:form.name.trim(),type:form.accountType,initialBalance});}
+      try {await api.createAccount(token,{name:form.name.trim(),type:form.accountType,initialBalance,currency:form.accountCurrency});}
       catch (e) {
         if (e.status===0 || e.status>=500) {
           setForm(null); setData(null);
@@ -291,7 +292,7 @@ export default function Connected({practice}) {
         throw e;
       }
     } else {
-      const payload = transaction(form,data.accounts,form.requestId);
+      const payload = transaction(form,data.accounts.filter(a=>(a.currency||currency)===currency),form.requestId);
       if(form.categoryId) payload.categoryId=form.categoryId;
       if(offlineLesson) {
         payload.occurredAt=form.occurredAt;
@@ -411,15 +412,17 @@ export default function Connected({practice}) {
           'Record money moved between accounts. No payment is sent.':(offlineLesson?'This entry saves on this device, then syncs when connected.':'This entry updates the selected account in MySQL.')}</Text>
         <Field label="Name" value={form.name} editable={editable} maxLength={100} placeholder={isAccount?'e.g. Savings':form.type==='INCOME'?'e.g. Freelance work':form.type==='TRANSFER'?'e.g. ATM':'e.g. Tea'}
           onChangeText={name=>update({name})}/>
-        <Field label={(isAccount?'Opening balance · ':'Amount · ')+currency} value={form.value} placeholder="0.00" editable={editable}
+        <Field label={(isAccount?'Opening balance · ':'Amount · ')+(isAccount?form.accountCurrency:currency)} value={form.value} placeholder="0.00" editable={editable}
           keyboardType="decimal-pad" maxLength={20} onChangeText={value=>update({value})}/>
         {!!form.categories?.length && <Choices label="Category" selected={form.categoryId || 0} disabled={!editable}
           options={[{id:0,name:'Uncategorized'},...form.categories]} onChange={categoryId=>update({categoryId})}/>}
-        {isAccount ? <Choices label="Type" selected={form.accountType} options={accountChoices} disabled={!editable}
-          onChange={accountType=>update({accountType})}/> : <>
-          {form.type!=='INCOME' && <Choices label="From" selected={form.from} options={data.accounts}
+        {isAccount ? <><Choices label="Type" selected={form.accountType} options={accountChoices} disabled={!editable}
+          onChange={accountType=>update({accountType})}/><Choices label="Currency" selected={form.accountCurrency}
+          options={['INR','USD','EUR','GBP','AED'].map(id=>({id,name:id}))} disabled={!editable}
+          onChange={accountCurrency=>update({accountCurrency})}/></> : <>
+          {form.type!=='INCOME' && <Choices label="From" selected={form.from} options={data.accounts.filter(a=>(a.currency||currency)===currency)}
             disabled={!editable} onChange={from=>update({from,...(form.to===from?{to:form.from}:{})})}/>}
-          {form.type!=='EXPENSE' && <Choices label="To" selected={form.to} options={data.accounts}
+          {form.type!=='EXPENSE' && <Choices label="To" selected={form.to} options={data.accounts.filter(a=>(a.currency||currency)===currency)}
             disabled={!editable} onChange={to=>update({to,...(form.from===to?{from:form.to}:{})})}/>}
         </>}
       </> : null}
@@ -476,6 +479,7 @@ export default function Connected({practice}) {
         <Text style={s.muted}>Review detected UPI payments before adding them to your ledger.</Text>
         <Button label="UPI review" style={s.primary} disabled={busy} onPress={()=>setManagement('UPI')}><Text style={s.primaryText}>UPI review</Text></Button>
         <Button label="Record a transfer" style={s.link} onPress={()=>start('TRANSFER')}><Text style={s.linkText}>Record a transfer</Text></Button>
+        <Button label="Currency transfer" style={s.link} onPress={()=>setManagement('FX')}><Text style={s.linkText}>Currency transfer</Text></Button>
       </> : !management && tab==='Insights' ? <>
         <Text style={s.heading}>Insights</Text>
         {recurringLesson && <Button label="Recurring transactions" disabled={busy} style={s.link} onPress={()=>openSection('Recurring')}><Text style={s.linkText}>Recurring transactions and reminders</Text></Button>}
@@ -484,7 +488,7 @@ export default function Connected({practice}) {
         <Button label="Categories and budgets" style={s.link} disabled={busy} onPress={()=>setManagement('Budgets')}><Text style={s.linkText}>Categories and budgets</Text></Button>
         <Button label="Shared expenses" style={s.link} disabled={busy} onPress={()=>setManagement('Groups')}><Text style={s.linkText}>Shared expenses</Text></Button>
         <Button label="Loans and savings goals" style={s.link} disabled={busy} onPress={()=>setManagement('Loans')}><Text style={s.linkText}>Loans and savings goals</Text></Button>
-      </> : management==='Recurring' ? <RecurringPlans {...{token,currency,hidden,run,busy}} owner={profile.id} onUpdate={setPlans} close={()=>run(leaveSection)}/> : management==='UPI' ? <UpiReview {...{token,currency,run,busy}} close={()=>run(leaveSection)} backLabel={tab==='Activity'?'Back to Home':'Back to '+tab}/> : management==='Groups' ? <GroupBook {...{token,currency,hidden,run,busy}} close={()=>run(leaveSection)} backLabel={tab==='Activity'?'Back to Home':'Back to '+tab}/> : management==='Statement' ? <StatementReview {...{token,run,busy,hidden}} close={()=>run(leaveSection)}/> : management==='Loans' ? <LoanGoalManager {...{token,currency,hidden,run,busy}} close={()=>run(leaveSection)}/> : management==='Report' ? <MonthlyReport {...{token,currency,hidden,run,busy}} close={()=>run(leaveSection)} backLabel={tab==='Activity'?'Back to Home':'Back to '+tab}/> : management==='Budgets' ? <BudgetManager {...{token,currency,hidden,run,busy}} close={()=>run(leaveSection)} backLabel={tab==='Activity'?'Back to Home':'Back to '+tab}/> : management ? <LedgerManager key={management} initial={management} {...{token,currency,hidden,run,busy}}
+      </> : management==='Recurring' ? <RecurringPlans {...{token,currency,hidden,run,busy}} owner={profile.id} onUpdate={setPlans} close={()=>run(leaveSection)}/> : management==='UPI' ? <UpiReview {...{token,currency,run,busy}} close={()=>run(leaveSection)} backLabel={tab==='Activity'?'Back to Home':'Back to '+tab}/> : management==='Groups' ? <GroupBook {...{token,currency,hidden,run,busy}} close={()=>run(leaveSection)} backLabel={tab==='Activity'?'Back to Home':'Back to '+tab}/> : management==='Statement' ? <StatementReview {...{token,run,busy,hidden}} close={()=>run(leaveSection)}/> : management==='FX' ? <FxTransferManager {...{token,hidden,run,busy}} close={()=>run(leaveSection)}/> : management==='Loans' ? <LoanGoalManager {...{token,currency,hidden,run,busy}} close={()=>run(leaveSection)}/> : management==='Report' ? <MonthlyReport {...{token,currency,hidden,run,busy}} close={()=>run(leaveSection)} backLabel={tab==='Activity'?'Back to Home':'Back to '+tab}/> : management==='Budgets' ? <BudgetManager {...{token,currency,hidden,run,busy}} close={()=>run(leaveSection)} backLabel={tab==='Activity'?'Back to Home':'Back to '+tab}/> : management ? <LedgerManager key={management} initial={management} {...{token,currency,hidden,run,busy}}
         offlineLedger={offlineLesson?offline:null} offlineCache={offlineLesson?cache:null}
         onOfflineChange={displayCache} refreshOffline={offlineLesson?syncOffline:null}
         close={()=>run(leaveSection)} backLabel={tab==='Activity'?'Back to Home':'Back to '+tab}/> : data ? <>

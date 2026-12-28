@@ -12,7 +12,7 @@ export default function LoanGoalManager({token,currency,hidden,run,busy,close}){
   const money=v=>hidden?'••••':currency+' '+v;
   async function load(){
     const [a,l,g]=await Promise.all([request('accounts',token),request('loans',token),request('goals',token)]);
-    setAccounts(a.filter(x=>x.type!=='CREDIT_CARD'));setLoans(l);setGoals(g);setDraft(null);setConfirm(false);setEvents(null);
+    setAccounts(a.filter(x=>x.type!=='CREDIT_CARD'&&x.currency===currency));setLoans(l);setGoals(g);setDraft(null);setConfirm(false);setEvents(null);
   }
   useEffect(()=>{run(load);},[]);
   const action=(label,go,disabled=false)=><Button label={label} style={s.link} disabled={busy||disabled} onPress={go}><Text style={s.linkText}>{label}</Text></Button>;

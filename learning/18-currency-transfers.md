@@ -1,0 +1,8 @@
+# Manual currency transfers
+
+1. Start Lesson 11 with fictional data. Existing accounts keep the currency chosen at onboarding; existing INR accounts remain INR. Create another account in a different currency from the account form. Dhan Folio shows each account's own unit and does not add incompatible balances into one total.
+2. Open **Pay → Currency transfer**. Select two accounts with different currencies. Enter the actual source amount, actual destination amount, the manual rate as destination units per one source unit, and any fee charged to the source account. The destination amount must equal source amount × rate, rounded to two decimal places. Review, then confirm the entry. This records an already made movement; it does not send a payment or fetch a rate.
+3. The source account loses its amount plus fee. The destination account gains its stated amount. The immutable history stores the source and destination currencies and amounts, rate, fee, manual rate source and timestamp. Retrying the same request ID will not move money twice; a changed request with that ID is rejected.
+4. Income, expenses, budgets, loans and goals remain in the user's ledger currency. Ordinary transactions against a foreign-currency account are rejected so those reports cannot silently mix units. The dashboard shows no combined total while any foreign-currency account is active.
+
+This is a manual transfer record, not a bank conversion or live valuation. Fees appear in the transfer history and account balance but not yet in spending analytics. Historical market rate feeds, foreign-currency spending/refunds/loans/goals, converted net worth and fee reports need explicit rate sources and further work. Use only fictional values for this local preview.

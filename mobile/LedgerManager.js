@@ -92,7 +92,7 @@ export default function LedgerManager({initial,token,currency,hidden,run,busy,cl
     }
     await load();
   }
-  function money(value){return hidden?'••••••':currency+' '+value;}
+  function money(value,unit=currency){return hidden?'••••••':unit+' '+value;}
   const rows=(items || []).filter(r=>(accounts?r.name:[r.description,r.type,r.merchant,r.note].join(' ')).toLowerCase().includes(search.toLowerCase()));
   return <View>
     <Action label={backLabel} disabled={busy} go={close}/>
@@ -109,7 +109,7 @@ export default function LedgerManager({initial,token,currency,hidden,run,busy,cl
       })}/>
       <Action label="Back to list" disabled={busy} go={()=>setDraft(null)}/>
     </> : draft ? <>
-      <Text style={s.muted}>{draft.type} · {money(accounts?draft.exactBalance:draft.exactAmount)}</Text>
+      <Text style={s.muted}>{draft.type} · {money(accounts?draft.exactBalance:draft.exactAmount,accounts?draft.currency:currency)}</Text>
       {accounts && archived ? <Action label="Restore account" disabled={busy} go={()=>run(async()=>{
         await request('accounts/'+draft.id+'/restore',token,{});await load(false);
       })}/> : <>
@@ -159,7 +159,7 @@ export default function LedgerManager({initial,token,currency,hidden,run,busy,cl
       {items===null ? <Action label={busy?'Loading…':'Load list'} disabled={busy} go={()=>run(()=>load())}/> :
         !rows.length ? <Text style={s.muted}>No matching {accounts?'accounts':'transactions'}.</Text> :
         rows.map(r=><Button key={r.id} label={accounts?r.name:r.description} style={s.item} disabled={busy} onPress={()=>{setDraft({...r,originalSourceId:r.sourceAccountId,originalDestinationId:r.destinationAccountId});setTrashConfirm(false);}}>
-          <Text style={s.title}>{accounts?r.name:r.description}</Text><Text style={s.muted}>{r.type} · {money(accounts?r.exactBalance:(trashView?r.amount:r.exactAmount))}
+          <Text style={s.title}>{accounts?r.name:r.description}</Text><Text style={s.muted}>{r.type} · {money(accounts?r.exactBalance:(trashView?r.amount:r.exactAmount),accounts?r.currency:currency)}
           {!accounts && ' · '+new Date(trashView?r.deletedAt:r.occurredAt).toLocaleDateString()}</Text></Button>)}
     </>}
   </View>;

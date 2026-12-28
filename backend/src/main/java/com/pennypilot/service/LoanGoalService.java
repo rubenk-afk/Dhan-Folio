@@ -57,9 +57,12 @@ public class LoanGoalService {
                 .query(String.class).optional().orElseThrow(()->missing("User"));
     }
     private Account account(long userId,long accountId) {
-        var account=jdbc.sql("SELECT id,balance,type,archived FROM accounts WHERE id=:id AND user_id=:user FOR UPDATE")
+        var account=jdbc.sql("SELECT a.id,a.balance,a.type,a.archived,a.currency,u.ledger_currency FROM accounts a JOIN users u ON u.id=a.user_id WHERE a.id=:id AND a.user_id=:user FOR UPDATE")
                 .param("id",accountId).param("user",userId)
-                .query((r,n)->new Account(r.getLong(1),r.getBigDecimal(2),r.getString(3),r.getBoolean(4)))
+                .query((r,n)->{
+                    if(!r.getString(5).equals(r.getString(6)))throw conflict("Loan and goal accounts must use the ledger currency");
+                    return new Account(r.getLong(1),r.getBigDecimal(2),r.getString(3),r.getBoolean(4));
+                })
                 .optional().orElseThrow(()->missing("Account"));
         if(account.archived() || account.type().equals("CREDIT_CARD")) throw conflict("Account cannot be used for loans or goals");
         return account;

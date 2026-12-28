@@ -295,6 +295,11 @@ public class TransactionService {
             );
         }
 
+        if (!account.getCurrency().equals(account.getUser().getLedgerCurrency())) {
+            throw new ResponseStatusException(HttpStatus.CONFLICT,
+                    "Use the explicit currency transfer workflow for non-ledger-currency accounts");
+        }
+
         return account;
     }
 

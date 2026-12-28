@@ -21,6 +21,10 @@ public class Account {
 
     @Column(nullable = false, precision = 19, scale = 2)
     private BigDecimal balance = BigDecimal.ZERO;
+    @Column(nullable=false,length=3)
+    private String currency="INR";
+    public String getCurrency(){return currency;}
+    public void setCurrency(String value){currency=value;}
 
     @Column(nullable = false)
     private boolean archived = false;

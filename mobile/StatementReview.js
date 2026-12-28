@@ -30,7 +30,7 @@ export default function StatementReview({token,run,busy,close,hidden}){
     <Text style={s.heading}>Compare statement CSV</Text>
     <Text style={s.muted}>Paste a bank statement with date,description,debit,credit columns. Dates use YYYY-MM-DD and amounts use two decimal places. Comparison never changes balances or creates transactions.</Text>
     <Text style={s.field}>Account</Text>
-    {accounts.map(a=><View key={a.id}>{action((a.id===account?'✓ ':'')+a.name,()=>{setAccount(a.id);setRows(null);})}</View>)}
+    {accounts.map(a=><View key={a.id}>{action((a.id===account?'✓ ':'')+a.name+' · '+a.currency,()=>{setAccount(a.id);setRows(null);})}</View>)}
     <Text style={s.field}>Statement CSV</Text>
     <TextInput accessibilityLabel="Statement CSV" multiline style={[s.input,{minHeight:130,textAlignVertical:'top'}]}
       value={input} onChangeText={v=>{setInput(v);setRows(null);}} placeholder={'date,description,debit,credit\n2026-01-15,Sample shop,12.50,'}/>
