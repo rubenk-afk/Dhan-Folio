@@ -2,6 +2,7 @@ package com.pennypilot.security;
 
 import org.springframework.jdbc.core.simple.JdbcClient;
 import org.springframework.stereotype.Service;
+import org.springframework.transaction.annotation.Transactional;
 
 import java.time.Instant;
 import java.util.List;
@@ -17,11 +18,16 @@ public class AuthSessions {
 
     public record Session(String id, Instant issuedAt, Instant expiresAt, boolean current, String deviceLabel, Instant lastUsedAt) {}
 
-    void open(long userId, UUID id, Instant issuedAt, Instant expiresAt) {
+    @Transactional
+    public void open(long userId, UUID id, Instant issuedAt, Instant expiresAt) {
         open(userId,id,issuedAt,expiresAt,false);
     }
 
-    void open(long userId, UUID id, Instant issuedAt, Instant expiresAt, boolean mfaVerified) {
+    @Transactional
+    public void open(long userId, UUID id, Instant issuedAt, Instant expiresAt, boolean mfaVerified) {
+        // Serialize enrollment and session creation for this user.
+        jdbc.sql("SELECT id FROM users WHERE id=:user FOR UPDATE").param("user",userId)
+                .query(Long.class).single();
         if (!mfaVerified && jdbc.sql("SELECT user_id FROM user_authenticators WHERE user_id=:user AND enabled=1")
                 .param("user",userId).query(Long.class).optional().isPresent())
             throw new org.springframework.web.server.ResponseStatusException(
