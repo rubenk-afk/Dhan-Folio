@@ -19,6 +19,7 @@ import offline from './offline';
 import detection from './detection';
 import GroupBook from './GroupBook';
 import MonthlyReport from './MonthlyReport';
+import StatementReview from './StatementReview';
 import BudgetManager from './BudgetManager';
 import LedgerManager from './LedgerManager';
 import ProfileForm from './ProfileForm';
@@ -464,6 +465,7 @@ export default function Connected({practice}) {
         <Text style={s.muted}>Ledger currency · {currency}</Text>
         <Button label="Personal details and security" style={s.primary} disabled={busy} onPress={()=>setEditing(true)}><Text style={s.primaryText}>Personal details and security</Text></Button>
         <Button label="Manage accounts" style={s.link} disabled={busy} onPress={()=>openSection('Accounts')}><Text style={s.linkText}>Accounts</Text></Button>
+        <Button label="Compare statement CSV" style={s.link} disabled={busy} onPress={()=>openSection('Statement')}><Text style={s.linkText}>Compare statement CSV</Text></Button>
         <Button label="Add account" style={s.link} disabled={busy} onPress={()=>start('ACCOUNT')}><Text style={s.linkText}>Add account</Text></Button>
         <Button label="Manage categories" style={s.link} disabled={busy} onPress={()=>openSection('Budgets')}><Text style={s.linkText}>Categories and budgets</Text></Button>
         <Button label="Shared expenses" style={s.link} disabled={busy} onPress={()=>openSection('Groups')}><Text style={s.linkText}>Shared expenses</Text></Button>
@@ -480,7 +482,7 @@ export default function Connected({practice}) {
         <Button label="Monthly report" style={s.primary} disabled={busy} onPress={()=>setManagement('Report')}><Text style={s.primaryText}>Monthly report</Text></Button>
         <Button label="Categories and budgets" style={s.link} disabled={busy} onPress={()=>setManagement('Budgets')}><Text style={s.linkText}>Categories and budgets</Text></Button>
         <Button label="Shared expenses" style={s.link} disabled={busy} onPress={()=>setManagement('Groups')}><Text style={s.linkText}>Shared expenses</Text></Button>
-      </> : management==='Recurring' ? <RecurringPlans {...{token,currency,hidden,run,busy}} owner={profile.id} onUpdate={setPlans} close={()=>run(leaveSection)}/> : management==='UPI' ? <UpiReview {...{token,currency,run,busy}} close={()=>run(leaveSection)} backLabel={tab==='Activity'?'Back to Home':'Back to '+tab}/> : management==='Groups' ? <GroupBook {...{token,currency,hidden,run,busy}} close={()=>run(leaveSection)} backLabel={tab==='Activity'?'Back to Home':'Back to '+tab}/> : management==='Report' ? <MonthlyReport {...{token,currency,hidden,run,busy}} close={()=>run(leaveSection)} backLabel={tab==='Activity'?'Back to Home':'Back to '+tab}/> : management==='Budgets' ? <BudgetManager {...{token,currency,hidden,run,busy}} close={()=>run(leaveSection)} backLabel={tab==='Activity'?'Back to Home':'Back to '+tab}/> : management ? <LedgerManager key={management} initial={management} {...{token,currency,hidden,run,busy}}
+      </> : management==='Recurring' ? <RecurringPlans {...{token,currency,hidden,run,busy}} owner={profile.id} onUpdate={setPlans} close={()=>run(leaveSection)}/> : management==='UPI' ? <UpiReview {...{token,currency,run,busy}} close={()=>run(leaveSection)} backLabel={tab==='Activity'?'Back to Home':'Back to '+tab}/> : management==='Groups' ? <GroupBook {...{token,currency,hidden,run,busy}} close={()=>run(leaveSection)} backLabel={tab==='Activity'?'Back to Home':'Back to '+tab}/> : management==='Statement' ? <StatementReview {...{token,run,busy,hidden}} close={()=>run(leaveSection)}/> : management==='Report' ? <MonthlyReport {...{token,currency,hidden,run,busy}} close={()=>run(leaveSection)} backLabel={tab==='Activity'?'Back to Home':'Back to '+tab}/> : management==='Budgets' ? <BudgetManager {...{token,currency,hidden,run,busy}} close={()=>run(leaveSection)} backLabel={tab==='Activity'?'Back to Home':'Back to '+tab}/> : management ? <LedgerManager key={management} initial={management} {...{token,currency,hidden,run,busy}}
         offlineLedger={offlineLesson?offline:null} offlineCache={offlineLesson?cache:null}
         onOfflineChange={displayCache} refreshOffline={offlineLesson?syncOffline:null}
         close={()=>run(leaveSection)} backLabel={tab==='Activity'?'Back to Home':'Back to '+tab}/> : data ? <>

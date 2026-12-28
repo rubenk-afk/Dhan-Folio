@@ -1,5 +1,7 @@
 # Dhan Folio · Lesson 11
 
+[Personal cost and statement comparison walkthrough](learning/16-personal-cost-and-csv.md) explains purchase-month share reporting, CSV paste review and ledger export.
+
 [Budget rollover and forecast walkthrough](learning/15-budget-rollover.md) covers custom dates, planned expenses and historical refunds.
 
 [Offline transaction correction walkthrough](learning/14-offline-corrections.md) explains saved edits, trash, restore, conflict review and sign-in safeguards.

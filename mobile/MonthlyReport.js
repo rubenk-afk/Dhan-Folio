@@ -36,6 +36,11 @@ export default function MonthlyReport({token,currency,hidden,run,busy,close,back
       <Text style={s.section}>Cash flow</Text>
       {summary.map(([label,key])=><View key={key} style={[s.item,spread]}><Text style={s.title}>{label}</Text><Text>{money(report[key])}</Text></View>)}
       <Text style={s.field}>Savings rate · {hidden?'••••':report.savingsRate===null?'Unavailable (no income)':report.savingsRate+'%'}</Text>
+      {report.personalCost && <>
+        <Text style={s.section}>Your share · purchase month</Text>
+        <Text style={s.muted}>Shared costs use your split. Refunds follow the original purchase month. Settlements clear debts and do not add spending.</Text>
+        {[['Gross personal cost','gross'],['Purchase refunds allocated to you','purchasePeriodRefunds'],['Net personal cost','net']].map(([label,key])=><View key={key} style={[s.item,spread]}><Text style={s.title}>{label}</Text><Text>{money(report.personalCost[key])}</Text></View>)}
+      </>}
       {[['Net spending by category',report.categories],['Net spending by merchant',report.merchants]].map(([title,rows])=><View key={title}>
         <Text style={s.section}>{title}</Text>
         {!rows.length && <Text style={s.muted}>No expenses or refunds this month.</Text>}

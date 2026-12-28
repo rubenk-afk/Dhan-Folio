@@ -11,6 +11,7 @@ import com.pennypilot.entity.TransactionType;
 
 import com.pennypilot.repository.TransactionRepository;
 import com.pennypilot.repository.RefundRepository;
+import org.springframework.jdbc.core.simple.JdbcClient;
 
 import org.springframework.http.HttpStatus;
 import org.springframework.stereotype.Service;
@@ -35,17 +36,19 @@ public class AnalyticsService {
     private final TransactionRepository transactionRepository;
     private final RefundRepository refundRepository;
     private final SharedExpenseRepository sharedExpenses;
+    private final JdbcClient jdbc;
 
     private static final ZoneId ZONE =
             ZoneId.of("Asia/Kolkata");
 
     public AnalyticsService(
             TransactionRepository transactionRepository,
-            RefundRepository refundRepository, SharedExpenseRepository sharedExpenses) {
+            RefundRepository refundRepository, SharedExpenseRepository sharedExpenses, JdbcClient jdbc) {
 
         this.transactionRepository = transactionRepository;
         this.refundRepository = refundRepository;
         this.sharedExpenses = sharedExpenses;
+        this.jdbc = jdbc;
     }
 
     // ==========================================
@@ -207,7 +210,51 @@ public class AnalyticsService {
     public record Trend(int year, int month, String income, String netSpending) {}
     public record MonthlyReport(int year, int month, String income, String grossSpending, String refunds,
                                 String netSpending, String savings, String savingsRate, List<Line> categories,
-                                List<Line> merchants, List<Trend> trend) {}
+                                List<Line> merchants, List<Trend> trend, PersonalCost personalCost) {}
+    public record PersonalCost(String gross, String purchasePeriodRefunds, String net,
+                               String sharedOwnerShares, String linkedPaymentsReplaced) {}
+
+    private record SharedCost(BigDecimal fullAmount, BigDecimal ownerShare, boolean linked) {}
+
+    // The personal view attributes refunds to the original purchase month. Settlements do not
+    // create a second expense; they only clear amounts owed between people.
+    private PersonalCost personalCost(long userId, Instant start, Instant end, BigDecimal ledgerGross) {
+        var shared = jdbc.sql("""
+                SELECT e.amount, COALESCE(s.amount, 0), e.source_transaction_id
+                FROM shared_expenses e
+                LEFT JOIN shared_expense_splits s ON s.shared_expense_id=e.id AND s.participant_key='OWNER'
+                LEFT JOIN transactions t ON t.id=e.source_transaction_id
+                WHERE e.owner_id=:user AND e.voided=0
+                  AND COALESCE(t.occurred_at,e.spent_at)>=:start
+                  AND COALESCE(t.occurred_at,e.spent_at)<:end
+                """).param("user", userId).param("start", java.time.LocalDateTime.ofInstant(start, java.time.ZoneOffset.UTC))
+                .param("end", java.time.LocalDateTime.ofInstant(end, java.time.ZoneOffset.UTC))
+                .query((row, n) -> new SharedCost(row.getBigDecimal(1), row.getBigDecimal(2), row.getObject(3)!=null)).list();
+        BigDecimal shares=BigDecimal.ZERO, linked=BigDecimal.ZERO;
+        for (var cost:shared) {
+            shares=shares.add(cost.ownerShare());
+            if (cost.linked()) linked=linked.add(cost.fullAmount());
+        }
+        BigDecimal gross=ledgerGross.subtract(linked).add(shares);
+        var refunds = jdbc.sql("""
+                SELECT SUM(r.amount), t.amount, e.amount, s.amount
+                FROM refunds r JOIN transactions t ON t.id=r.original_transaction_id
+                LEFT JOIN shared_expenses e ON e.source_transaction_id=t.id AND e.voided=0 AND e.owner_id=:user
+                LEFT JOIN shared_expense_splits s ON s.shared_expense_id=e.id AND s.participant_key='OWNER'
+                WHERE r.user_id=:user AND t.user_id=:user AND t.occurred_at>=:start AND t.occurred_at<:end
+                GROUP BY t.id,t.amount,e.amount,s.amount
+                """).param("user", userId).param("start", java.time.LocalDateTime.ofInstant(start, java.time.ZoneOffset.UTC))
+                .param("end", java.time.LocalDateTime.ofInstant(end, java.time.ZoneOffset.UTC))
+                .query((row, n) -> {
+                    BigDecimal amount=row.getBigDecimal(1), share=row.getBigDecimal(4);
+                    if (share==null) return amount;
+                    return amount.multiply(share).divide(row.getBigDecimal(3),2,java.math.RoundingMode.HALF_UP)
+                            .min(share);
+                }).list();
+        BigDecimal attributed=refunds.stream().reduce(BigDecimal.ZERO,BigDecimal::add);
+        return new PersonalCost(money(gross),money(attributed),money(gross.subtract(attributed)),
+                money(shares),money(linked));
+    }
 
     private static String money(BigDecimal value) {
         return value.setScale(2).toPlainString();
@@ -230,7 +277,9 @@ public class AnalyticsService {
                 .toList();
         return new MonthlyReport(year, month, money(income), money(summary.getTotalExpenses()),
                 money(summary.getTotalRefunds()), money(summary.getNetExpenses()), money(savings), rate,
-                categoryLines, merchantLines, trend);
+                categoryLines, merchantLines, trend,
+                personalCost(userId,getMonthStart(YearMonth.of(year,month)),
+                        getMonthStart(YearMonth.of(year,month).plusMonths(1)),summary.getTotalExpenses()));
     }
 
     public record RangeAnalytics(MonthlySummaryResponse summary, List<CategoryExpenseResponse> categories) {}

@@ -40,6 +40,42 @@ class FinancialIntegrityTests extends MySqlIntegrationTest {
     Long user, other, bank, wallet, foreignAccount, group, friend;
     TransactionTemplate tx;
 
+    @Test void linkedGroupCostUsesOwnerShareAndAttributesLateRefundToPurchaseMonth() {
+        var month=java.time.YearMonth.now(java.time.ZoneId.of("Asia/Kolkata"));
+        var previous=month.minusMonths(1);
+        tx.executeWithoutResult(s->em.find(Account.class,bank).setBalance(new BigDecimal("5000")));
+        var purchase=payment(TransactionType.EXPENSE,"4200",bank,null);
+        purchase.setOccurredAt(previous.atDay(12).atTime(12,0)
+                .atZone(java.time.ZoneId.of("Asia/Kolkata")).toInstant());
+        Long id=transactions.createTransaction(user,purchase);
+        expenses.createExpense(user,group,new CreateSharedExpenseRequest("Group meal",null,
+                new BigDecimal("4200"),null,id,purchase.getOccurredAt(),SharedSplitMode.EXACT,
+                List.of(new SharedExpenseParticipantRequest(null,new BigDecimal("1400")),
+                        new SharedExpenseParticipantRequest(friend,new BigDecimal("2800")))));
+        var before=analytics.report(user,previous.getYear(),previous.getMonthValue());
+        assertEquals("4200.00",before.grossSpending());
+        assertEquals("1400.00",before.personalCost().gross());
+        assertEquals("0.00",analytics.report(other,previous.getYear(),previous.getMonthValue()).personalCost().net());
+        refunds.createRefund(user,id,refund("1400"));
+        var purchaseReport=analytics.report(user,previous.getYear(),previous.getMonthValue());
+        assertEquals("466.67",purchaseReport.personalCost().purchasePeriodRefunds());
+        assertEquals("933.33",purchaseReport.personalCost().net());
+        var receiptReport=analytics.report(user,month.getYear(),month.getMonthValue());
+        assertEquals("1400.00",receiptReport.refunds());
+        assertEquals("0.00",receiptReport.personalCost().purchasePeriodRefunds());
+    }
+
+    @Test void friendPaidSharedCostAddsOnlyOwnerShareWithoutChangingCashLedger() {
+        var month=java.time.YearMonth.now(java.time.ZoneId.of("Asia/Kolkata"));
+        expenses.createExpense(user,group,new CreateSharedExpenseRequest("Taxi",null,
+                new BigDecimal("30"),friend,null,null,SharedSplitMode.EQUAL,
+                List.of(new SharedExpenseParticipantRequest(null,null),
+                        new SharedExpenseParticipantRequest(friend,null))));
+        var report=analytics.report(user,month.getYear(),month.getMonthValue());
+        assertEquals("0.00",report.grossSpending());
+        assertEquals("15.00",report.personalCost().net());
+    }
+
     @BeforeEach void fixtures() {
         tx = new TransactionTemplate(tm);
         tx.executeWithoutResult(s -> {

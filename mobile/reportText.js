@@ -6,6 +6,10 @@ function reportText(r,currency){
   return ['Dhan Folio · '+period(r.year,r.month),'Cash flow · '+currency+' · Asia/Kolkata','',
     ...summary.map(([label,key])=>label+'  '+r[key]),
     'Savings rate  '+(r.savingsRate===null?'Unavailable':r.savingsRate+'%'),
+    ...(r.personalCost?['','Personal cost · original purchase month',
+      'Gross personal cost  '+r.personalCost.gross,
+      'Refunds allocated to you  '+r.personalCost.purchasePeriodRefunds,
+      'Net personal cost  '+r.personalCost.net]:[]),
     ...[['Net spending by category',r.categories],['Net spending by merchant',r.merchants]].flatMap(([label,rows])=>
       ['',label,...(rows.length?rows.map(x=>x.name+'  '+x.amount):['No spending or refunds'])]),
     '','Month | Income | Net spending',...r.trend.map(t=>[period(t.year,t.month),t.income,t.netSpending].join(' | '))].join('\n');
