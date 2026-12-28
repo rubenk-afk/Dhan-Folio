@@ -101,7 +101,7 @@ public class SecurityConfig {
 
                         .requestMatchers(HttpMethod.GET,
                                 "/actuator/health", "/actuator/health/liveness", "/actuator/health/readiness").permitAll()
-                        .requestMatchers("/api/profile", "/api/profile/**", "/api/auth/**").authenticated()
+                        .requestMatchers("/api/profile", "/api/profile/**", "/api/auth/**", "/api/security/**").authenticated()
                         .anyRequest().access((authn, context) -> new AuthorizationDecision(
                                 authn.get().getPrincipal() instanceof Long id &&
                                 (!persistent || users.existsByIdAndOnboardedTrue(id))))

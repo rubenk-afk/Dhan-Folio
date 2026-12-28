@@ -1,0 +1,12 @@
+# Authenticator step-up walkthrough
+
+This increment protects sensitive actions while a person is already signed in. It does **not** make sign-in itself two-factor: existing password, Supabase and Google sign-in flows still create a session without asking for an authenticator code. Do not use this as a production MFA claim.
+
+1. Run the local Lesson 11 preview. Its private `local-keys.json` now contains a random 32-byte `totp` encryption key. Keep that file and its database together in backups; losing the key makes enrolled authenticators unreadable. A hosted backend must provision its own stable `APP_TOTP_KEY` from a managed secret store before enrollment.
+2. In Profile, open **Load security status**. Enter the current password and select **Verify password**. This grants five minutes to begin enrollment. For a Supabase-backed account, the backend verifies the password with Supabase and matches the provider identity; provider outages stop verification.
+3. Select **Start authenticator setup**. Enter the shown manual key in an authenticator app. Enter its current six-digit code and select **Finish authenticator setup**. The server encrypts the secret with AES-GCM; the key is never placed in the repository. The manual key is shown during this setup only.
+4. Save the eight recovery codes when shown. Each random code is stored only as a user-bound SHA-256 digest and is consumed once. The UI keeps the displayed codes only in memory.
+5. To make a protected account change, select **Verify code for account changes** and enter a current code or unused recovery code. A successful proof lasts five minutes in that device session. The same time step cannot be reused. Five failures trigger a five-minute block. Verify a code before disabling the authenticator or revoking another device.
+6. **Recent security activity** displays the latest 100 events for the signed-in user. The API never returns secret material there.
+
+Database migration V19 adds encrypted authenticator and pending enrollment state, hashed recovery codes, a recent-verification expiry on device sessions, and security events. No ledger or payment rows are changed. Tests cover local password proof, encrypted storage, enrollment, replay rejection, recovery consumption, event isolation, and protected disable. The UI web export and Android package build are separate checks; live device and hosted provider testing remain open.

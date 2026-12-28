@@ -14,6 +14,10 @@ import java.net.URI;
 import java.net.http.*;
 import java.time.Duration;
 import java.util.*;
+import javax.crypto.Mac;
+import javax.crypto.spec.SecretKeySpec;
+import java.nio.ByteBuffer;
+import org.springframework.jdbc.core.simple.JdbcClient;
 import tools.jackson.databind.JsonNode;
 import tools.jackson.databind.json.JsonMapper;
 import io.jsonwebtoken.Jwts;
@@ -28,6 +32,7 @@ class SecurityIntegrationTests extends MySqlIntegrationTest {
     @Autowired JwtService jwt;
     @Autowired com.pennypilot.service.GoogleIdentityService google;
     @Autowired PasswordEncoder encoder;
+    @Autowired JdbcClient jdbc;
     static final HttpClient client=HttpClient.newBuilder().connectTimeout(Duration.ofSeconds(5)).build();
     static final JsonMapper json=JsonMapper.builder().build();
     User owner,other; String token,otherToken;Long account;
@@ -70,6 +75,47 @@ class SecurityIntegrationTests extends MySqlIntegrationTest {
         assertEquals(401,call("POST","/api/auth/login",null,json.writeValueAsString(Map.of("email",owner.getEmail(),"password","incorrect"))).statusCode());
         String basic=Base64.getEncoder().encodeToString((owner.getEmail()+":Test-only-Password1!").getBytes());
         assertEquals(401,call("GET","/api/accounts","Basic "+basic,null).statusCode());
+    }
+    private static String authenticatorCode(String secret) throws Exception {
+        String alphabet="ABCDEFGHIJKLMNOPQRSTUVWXYZ234567";byte[] decoded=new byte[20];int buffer=0,bits=0,index=0;
+        for(char ch:secret.toCharArray()){buffer=(buffer<<5)|alphabet.indexOf(ch);bits+=5;
+            if(bits>=8){decoded[index++]=(byte)(buffer>>(bits-8));bits-=8;}}
+        Mac mac=Mac.getInstance("HmacSHA1");mac.init(new SecretKeySpec(decoded,"HmacSHA1"));
+        byte[] hash=mac.doFinal(ByteBuffer.allocate(8).putLong(System.currentTimeMillis()/30000).array());int offset=hash[19]&15;
+        int number=(((hash[offset]&127)<<24)|((hash[offset+1]&255)<<16)|((hash[offset+2]&255)<<8)|(hash[offset+3]&255))%1_000_000;
+        return String.format("%06d",number);
+    }
+    @Test void authenticatorEnrollmentReplayRecoveryAndIsolation() throws Exception {
+        String password="{\"password\":\"Test-only-Password1!\"}";
+        assertEquals(200,call("POST","/api/security/reauth",bearer(token),password).statusCode());
+        assertEquals(403,call("POST","/api/security/totp/start",bearer(otherToken),"{}").statusCode());
+        var started=call("POST","/api/security/totp/start",bearer(token),"{}");assertEquals(200,started.statusCode());
+        String secret=body(started).get("secret").asText(),code=authenticatorCode(secret);
+        byte[] encrypted=jdbc.sql("SELECT pending_cipher FROM user_authenticators WHERE user_id=:id")
+                .param("id",owner.getId()).query(byte[].class).single();
+        assertFalse(new String(encrypted).contains(secret));
+        var confirmed=call("POST","/api/security/totp/confirm",bearer(token),"{\"code\":\""+code+"\"}");
+        assertEquals(200,confirmed.statusCode());assertEquals(8,body(confirmed).get("recoveryCodes").size());
+        assertEquals(403,call("POST","/api/security/totp/verify",bearer(token),"{\"code\":\""+code+"\"}").statusCode());
+        assertEquals(403,call("DELETE","/api/security/totp",bearer(token),null).statusCode());
+        assertEquals(200,call("POST","/api/security/reauth",bearer(token),password).statusCode());
+        assertEquals(403,call("DELETE","/api/security/totp",bearer(token),null).statusCode());
+        String recovery=body(confirmed).get("recoveryCodes").get(0).asText();
+        assertEquals(403,call("POST","/api/security/totp/verify",bearer(otherToken),"{\"code\":\""+recovery+"\"}").statusCode());
+        assertEquals(200,call("POST","/api/security/totp/verify",bearer(token),"{\"code\":\""+recovery+"\"}").statusCode());
+        assertEquals(403,call("POST","/api/security/totp/verify",bearer(token),"{\"code\":\""+recovery+"\"}").statusCode());
+        assertEquals(204,call("DELETE","/api/security/totp",bearer(token),null).statusCode());
+        assertFalse(body(call("GET","/api/security/totp",bearer(token),null)).get("enabled").asBoolean());
+        assertTrue(body(call("GET","/api/security/events",bearer(token),null)).size()>0);
+        assertEquals(0,body(call("GET","/api/security/events",bearer(otherToken),null)).size());
+    }
+    @Test void authenticatorTemporarilyBlocksAfterFiveWrongCodes() throws Exception {
+        assertEquals(200,call("POST","/api/security/reauth",bearer(token),"{\"password\":\"Test-only-Password1!\"}").statusCode());
+        String secret=body(call("POST","/api/security/totp/start",bearer(token),"{}")).get("secret").asText();
+        var confirmed=call("POST","/api/security/totp/confirm",bearer(token),"{\"code\":\""+authenticatorCode(secret)+"\"}");
+        assertEquals(200,confirmed.statusCode());String recovery=body(confirmed).get("recoveryCodes").get(0).asText();
+        for(int i=0;i<5;i++)assertEquals(403,call("POST","/api/security/totp/verify",bearer(token),"{\"code\":\"00000000\"}").statusCode());
+        assertEquals(403,call("POST","/api/security/totp/verify",bearer(token),"{\"code\":\""+recovery+"\"}").statusCode());
     }
     @Test void httpOwnershipCannotBeOverriddenByBodyOrQuery() throws Exception {
         var list=call("GET","/api/accounts?userId="+owner.getId(),bearer(otherToken),null);assertEquals(200,list.statusCode());assertEquals(0,body(list).size());

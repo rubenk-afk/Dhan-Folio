@@ -169,6 +169,11 @@ def run():
                 json.dump(dict(mysql=secrets.token_hex(24),auth=secrets.token_hex(32),
                           jwt=base64.b64encode(secrets.token_bytes(32)).decode()),stream)
         keys=json.loads(config.read_text())
+        if 'totp' not in keys:
+            keys['totp']=base64.b64encode(secrets.token_bytes(32)).decode()
+            temporary=config.with_suffix('.tmp')
+            temporary.write_text(json.dumps(keys))
+            temporary.replace(config)
         native = (Path(os.environ.get('LESSON_MYSQL_HOME',ROOT.parent.parent/'work/mysql'))/'bin/mysqld').is_file()
         if (state/('docker-mysql' if native else 'db')).exists():
             raise SystemExit('Keep using the same MySQL distribution as your first Lesson 4 launch.')
@@ -209,6 +214,7 @@ def run():
                        APP_FIXTURES_UNVERIFIED_REGISTRATION='false' if with_auth else 'true', SPRING_FLYWAY_ENABLED='true',
                        DB_URL=f'jdbc:mysql://127.0.0.1:{port}/folio_lesson', DB_USERNAME='folio',
                        DB_PASSWORD=db_password, JWT_SECRET=keys.get('jwt') or base64.b64encode(secrets.token_bytes(32)).decode(),
+                       APP_TOTP_KEY=keys['totp'],
                        APP_AUTH_PERSISTENT='true' if persistent else 'false', APP_RECURRING_ENABLED='true' if args.recurring else 'false')
             jar = tmp/'lesson-backend.jar'
             shutil.copy2(BACKEND/'target/pennypilot-backend-0.0.1-SNAPSHOT.jar',jar)

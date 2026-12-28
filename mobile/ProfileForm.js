@@ -26,6 +26,12 @@ export default function ProfileForm({profile,token,finish,run,busy,back}) {
   const [opening,setOpening]=useState('0.00');
   const [cash,setCash]=useState('0.00');
   const [devices,setDevices]=useState([]);
+  const [authenticator,setAuthenticator]=useState(null);
+  const [authPassword,setAuthPassword]=useState('');
+  const [authCode,setAuthCode]=useState('');
+  const [authSetup,setAuthSetup]=useState(null);
+  const [recovery,setRecovery]=useState([]);
+  const [events,setEvents]=useState([]);
   const [locked,setLocked]=useState(false);
   useEffect(()=>{if(!setup) vault.locked().then(setLocked);},[setup]);
   async function save(){
@@ -52,6 +58,45 @@ export default function ProfileForm({profile,token,finish,run,busy,back}) {
     <Button label="Save profile" disabled={busy} onPress={()=>run(save)} style={s.primary}>
       <Text style={s.primaryText}>{setup?'Create my ledger':'Save changes'}</Text></Button>
     {!setup && <><Action label="Back" onPress={back}/>
+      <Text style={s.heading}>Authenticator and security</Text>
+      <Text style={s.muted}>This protects account changes on a signed-in device. App sign-in still uses the existing login method.</Text>
+      <Action label="Load security status" onPress={()=>run(async()=>{
+        setAuthenticator(await request('security/totp',token));
+        setEvents(await request('security/events',token));
+      })}/>
+      {authenticator && <>
+        <Text style={s.field}>Authenticator · {authenticator.enabled?'On':authenticator.pending?'Setup pending':'Off'}</Text>
+        {!authenticator.enabled && <>
+          <Text style={s.muted}>Verify your password, then add the manual key to an authenticator app.</Text>
+          <TextInput accessibilityLabel="Current password for authenticator" secureTextEntry style={s.input} value={authPassword} onChangeText={setAuthPassword}/>
+          <Action label="Verify password" onPress={()=>run(async()=>{
+            await request('security/reauth',token,{password:authPassword});setAuthPassword('');
+          })}/>
+          <Action label="Start authenticator setup" onPress={()=>run(async()=>{
+            setAuthSetup(await request('security/totp/start',token,{}));setRecovery([]);
+          })}/>
+          {authSetup && <><Text style={s.field}>Manual setup key</Text><Text selectable style={s.muted}>{authSetup.secret}</Text>
+            <Text style={s.muted}>Keep this key private. It is shown only during setup.</Text></>}
+        </>}
+        {(authenticator.enabled || authSetup) && <>
+          <TextInput accessibilityLabel="Authenticator or recovery code" style={s.input} value={authCode} onChangeText={setAuthCode} placeholder="Six-digit code or recovery code"/>
+          {authenticator.enabled ? <Action label="Verify code for account changes" onPress={()=>run(async()=>{
+            await request('security/totp/verify',token,{code:authCode.trim()});setAuthCode('');
+          })}/> : <Action label="Finish authenticator setup" onPress={()=>run(async()=>{
+            const result=await request('security/totp/confirm',token,{code:authCode.trim()});
+            setRecovery(result.recoveryCodes);setAuthCode('');setAuthSetup(null);
+            setAuthenticator(await request('security/totp',token));
+          })}/>}
+          {authenticator.enabled && <Action label="Disable authenticator after verifying a code" onPress={()=>run(async()=>{
+            await request('security/totp',token,null,'DELETE');setAuthenticator(await request('security/totp',token));setRecovery([]);
+          })}/>}
+        </>}
+        {recovery.length>0 && <View style={s.item}><Text style={s.title}>Save these recovery codes now</Text>
+          <Text style={s.muted}>Each code works once. They cannot be displayed again.</Text>
+          {recovery.map(c=><Text key={c} selectable style={s.muted}>{c}</Text>)}
+          <Action label="I saved the codes" onPress={()=>setRecovery([])}/></View>}
+        {events.length>0 && <><Text style={s.field}>Recent security activity</Text>{events.slice(0,10).map((e,i)=><Text key={i} style={s.muted}>{e.kind.replaceAll('_',' ').toLowerCase()} · {new Date(e.createdAt).toLocaleString()}</Text>)}</>}
+      </>}
       {vault.client!=='web' && <Action label={locked?'Disable biometric unlock':'Enable biometric unlock'} onPress={()=>run(async()=>{
         await vault.toggle(!locked);setLocked(!locked);
       })}/>}

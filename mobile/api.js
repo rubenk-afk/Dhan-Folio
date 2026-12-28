@@ -41,6 +41,10 @@ async function raw(path, token, data, method) {
           503: 'Supabase Auth is unavailable. Check the lesson server or provider settings.'
         });
       }
+      if(path.startsWith('security/')) Object.assign(messages,{
+        403: 'Verification failed, expired, or is temporarily blocked. Check your code and try again later.',
+        503: 'Authenticator setup is unavailable. Restart the local lesson server and try again.'
+      });
       throw new ApiError(response.status, messages[response.status] || 'The server could not complete this request.');
     }
     return response.status === 204 ? null : await response.json();

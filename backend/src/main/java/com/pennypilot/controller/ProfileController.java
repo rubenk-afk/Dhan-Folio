@@ -9,6 +9,7 @@ import jakarta.validation.constraints.*;
 import java.math.BigDecimal;
 import com.pennypilot.repository.UserRepository;
 import com.pennypilot.security.AuthSessions;
+import com.pennypilot.security.AuthenticatorService;
 import com.pennypilot.service.UserService;
 import com.pennypilot.service.TwilioVerification;
 import jakarta.persistence.EntityManager;
@@ -29,6 +30,7 @@ import java.util.UUID;
 public class ProfileController {
     private final UserRepository users;
     private final AuthSessions sessions;
+    private final AuthenticatorService authenticator;
     private final PasswordEncoder passwords;
     private final EntityManager entityManager;
     private final TwilioVerification verification;
@@ -36,12 +38,13 @@ public class ProfileController {
     private final AccountRepository accounts;
     private final AccountService accountService;
 
-    public ProfileController(UserRepository users, AuthSessions sessions, PasswordEncoder passwords, EntityManager entityManager, TwilioVerification verification,
+    public ProfileController(UserRepository users, AuthSessions sessions, AuthenticatorService authenticator, PasswordEncoder passwords, EntityManager entityManager, TwilioVerification verification,
                              AccountRepository accounts, AccountService accountService) {
         this.accounts = accounts;
         this.accountService = accountService;
         this.users = users;
         this.sessions = sessions;
+        this.authenticator = authenticator;
         this.passwords = passwords;
         this.entityManager = entityManager;
         this.verification = verification;
@@ -126,6 +129,7 @@ public class ProfileController {
     @ResponseStatus(HttpStatus.NO_CONTENT)
     @Transactional
     public void changePassword(Authentication auth, @Valid @RequestBody ChangePassword request) {
+        if(authenticator.status((Long)auth.getPrincipal()).enabled()) authenticator.requireRecent((Long)auth.getPrincipal(),(UUID)auth.getDetails());
         User user = locked(auth);
         UserService.validateRegistrationPassword(request.currentPassword());
         UserService.validateRegistrationPassword(request.newPassword());
@@ -145,6 +149,7 @@ public class ProfileController {
     @ResponseStatus(HttpStatus.NO_CONTENT)
     @Transactional
     public void changeEmail(Authentication auth, @Valid @RequestBody ChangeEmail request) {
+        if(authenticator.status((Long)auth.getPrincipal()).enabled()) authenticator.requireRecent((Long)auth.getPrincipal(),(UUID)auth.getDetails());
         User user = locked(auth);
         UserService.validateRegistrationPassword(request.currentPassword());
         if (user.getPasswordHash() == null || !passwords.matches(request.currentPassword(), user.getPasswordHash())) {
@@ -173,6 +178,7 @@ public class ProfileController {
     @ResponseStatus(HttpStatus.NO_CONTENT)
     @Transactional
     public void changePhone(Authentication auth, @Valid @RequestBody ChangePhone request) {
+        if(authenticator.status((Long)auth.getPrincipal()).enabled()) authenticator.requireRecent((Long)auth.getPrincipal(),(UUID)auth.getDetails());
         User user = locked(auth);
         if (user.getVerifiedPhone() == null) throw new ResponseStatusException(HttpStatus.CONFLICT, "No verified phone is linked");
         if (user.getVerifiedPhone().equals(request.phone())) throw new ResponseStatusException(HttpStatus.BAD_REQUEST, "Choose a different phone number");
@@ -191,7 +197,9 @@ public class ProfileController {
     @DeleteMapping("/sessions/{id}")
     @ResponseStatus(HttpStatus.NO_CONTENT)
     public void endSession(Authentication auth, @PathVariable UUID id) {
+        if(authenticator.status((Long)auth.getPrincipal()).enabled()) authenticator.requireRecent((Long)auth.getPrincipal(),(UUID)auth.getDetails());
         sessions.close((Long) auth.getPrincipal(), id);
+        authenticator.sessionRevoked((Long)auth.getPrincipal(),(UUID)auth.getDetails());
     }
 
     private User locked(Authentication auth) {

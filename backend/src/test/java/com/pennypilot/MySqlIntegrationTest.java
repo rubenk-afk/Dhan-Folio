@@ -21,6 +21,7 @@ abstract class MySqlIntegrationTest {
         r.add("spring.datasource.username", () -> System.getenv().getOrDefault("TEST_DB_USERNAME", "pennypilot_test"));
         r.add("spring.datasource.password", () -> password);
         r.add("app.jwt.secret", () -> "dGVzdC1vbmx5LW5vdC1hLWRlcGxveW1lbnQtc2VjcmV0LTAwMDE=");
+        r.add("app.totp.key", () -> "MDEyMzQ1Njc4OWFiY2RlZjAxMjM0NTY3ODlhYmNkZWY=");
         r.add("spring.jpa.hibernate.ddl-auto", () -> "validate");
         r.add("spring.flyway.enabled", () -> "true");
         r.add("spring.flyway.baseline-on-migrate", () -> "false");
