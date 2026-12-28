@@ -6,12 +6,31 @@ import java.math.BigDecimal;
 import java.time.Instant;
 
 @Entity
+@org.hibernate.annotations.SQLRestriction("deleted_at IS NULL")
 @Table(name = "transactions", uniqueConstraints = @UniqueConstraint(name = "uk_transactions_user_request", columnNames = {"user_id", "client_request_id"}))
 public class Transaction {
 
     @Id
     @GeneratedValue(strategy = GenerationType.IDENTITY)
     private Long id;
+
+    @Version
+    @Column(nullable = false)
+    private long revision;
+    public long getRevision() { return revision; }
+    @Column(name="deleted_at")
+    private Instant deletedAt;
+    @Column(name="last_delete_key",length=36)
+    private String lastDeleteKey;
+    @Column(name="last_restore_key",length=36)
+    private String lastRestoreKey;
+    public Instant getDeletedAt() { return deletedAt; }
+    public void setDeletedAt(Instant value) { deletedAt=value; }
+    public String getLastDeleteKey() { return lastDeleteKey; }
+    public void setLastDeleteKey(String value) { lastDeleteKey=value; }
+    public String getLastRestoreKey() { return lastRestoreKey; }
+    public void setLastRestoreKey(String value) { lastRestoreKey=value; }
+
 
     @Enumerated(EnumType.STRING)
     @Column(nullable = false)

@@ -304,4 +304,89 @@ class FinancialIntegrityTests extends MySqlIntegrationTest {
         Long category=tx.execute(s->{Category c=new Category();c.setUser(em.getReference(User.class,other));c.setName("Foreign");c.setType(TransactionType.EXPENSE);em.persist(c);return c.getId();});
         var r=payment(TransactionType.EXPENSE,"5",bank,null);r.setCategoryId(category);status(404,()->transactions.createTransaction(user,r));amount("100",money(bank));
     }
+    @Test void financialEditMovesExactBalancesAndRejectsStaleOrForeignChanges() {
+        Long id=expense("10"); amount("90",money(bank)); amount("20",money(wallet));
+        var edit=new UpdateFinancialTransactionRequest(0L,new BigDecimal("15"),wallet,null,
+                "Edited purchase",null,null,null);
+        transactions.updateFinancial(user,id,edit);
+        amount("100",money(bank));amount("5",money(wallet));
+        var response=transactions.getTransactionById(user,id);
+        amount("15",response.getAmount());assertEquals(wallet,response.getSourceAccountId());
+        assertEquals(1,response.getRevision());
+        status(409,()->transactions.updateFinancial(user,id,edit));
+        status(404,()->transactions.updateFinancial(other,id,edit));
+        amount("100",money(bank));amount("5",money(wallet));
+        var invalid=new UpdateFinancialTransactionRequest(1L,new BigDecimal("30"),wallet,null,
+                "Too much",null,null,null);
+        status(409,()->transactions.updateFinancial(user,id,invalid));
+        amount("5",money(wallet));
+    }
+
+    @Test void linkedRefundBlocksFinancialEditWithoutChangingBalances() {
+        Long id=expense("10");refunds.createRefund(user,id,refund("2"));
+        BigDecimal before=money(bank);
+        var edit=new UpdateFinancialTransactionRequest(0L,new BigDecimal("12"),bank,null,
+                "Linked purchase",null,null,null);
+        status(409,()->transactions.updateFinancial(user,id,edit));
+        amount(before.toPlainString(),money(bank));
+    }
+
+    @Test void trashAndRestoreChangeBalancesOnceAndKeepReplaySafe() {
+        Long id=expense("10");UUID deleteKey=UUID.randomUUID();
+        var remove=new TransactionMutationRequest(0L,deleteKey);
+        transactions.trash(user,id,remove);amount("100",money(bank));
+        assertTrue(transactions.getUserTransactions(user).isEmpty());
+        status(404,()->transactions.getTransactionById(user,id));
+        var trash=transactions.getTrash(user);assertEquals(1,trash.size());
+        assertEquals(1,trash.getFirst().revision());
+        transactions.trash(user,id,remove);amount("100",money(bank));
+        status(409,()->transactions.trash(user,id,new TransactionMutationRequest(0L,UUID.randomUUID())));
+        status(404,()->transactions.trash(other,id,remove));
+        var restore=new TransactionMutationRequest(1L,UUID.randomUUID());
+        transactions.restore(user,id,restore);amount("90",money(bank));
+        transactions.restore(user,id,restore);amount("90",money(bank));
+        assertEquals(1,transactions.getUserTransactions(user).size());
+        assertTrue(transactions.getTrash(user).isEmpty());
+    }
+
+    @Test void linkedAndOverdrawnRecordsCannotEnterTrash() {
+        Long linked=expense("10");refunds.createRefund(user,linked,refund("2"));
+        status(409,()->transactions.trash(user,linked,new TransactionMutationRequest(0L,UUID.randomUUID())));
+        Long income=transactions.createTransaction(user,payment(TransactionType.INCOME,"20",null,bank));
+        transactions.createTransaction(user,payment(TransactionType.EXPENSE,"105",bank,null));
+        status(409,()->transactions.trash(user,income,new TransactionMutationRequest(0L,UUID.randomUUID())));
+        assertEquals(3,transactions.getUserTransactions(user).size());
+    }
+
+    @Test void concurrentFinancialEditsApplyOneRevision() throws Exception {
+        Long id=expense("10");
+        var a=new UpdateFinancialTransactionRequest(0L,new BigDecimal("15"),bank,null,"A",null,null,null);
+        var b=new UpdateFinancialTransactionRequest(0L,new BigDecimal("20"),bank,null,"B",null,null,null);
+        var outcomes=race(()->{transactions.updateFinancial(user,id,a);return "saved";},
+                ()->{transactions.updateFinancial(user,id,b);return "saved";});
+        assertEquals(1,outcomes.stream().filter(x->Objects.equals(x,"saved")).count());
+        assertEquals(1,outcomes.stream().filter(x->Objects.equals(x,409)).count());
+        assertEquals(1,transactions.getTransactionById(user,id).getRevision());
+        assertTrue(money(bank).compareTo(new BigDecimal("85"))==0 ||
+                money(bank).compareTo(new BigDecimal("80"))==0);
+    }
+
+    @Test void transferTrashRestoreAndThirtyDayExpiry() {
+        Long transfer=transactions.createTransaction(user,payment(TransactionType.TRANSFER,"10",bank,wallet));
+        amount("90",money(bank));amount("30",money(wallet));
+        transactions.trash(user,transfer,new TransactionMutationRequest(0L,UUID.randomUUID()));
+        amount("100",money(bank));amount("20",money(wallet));
+        transactions.restore(user,transfer,new TransactionMutationRequest(1L,UUID.randomUUID()));
+        amount("90",money(bank));amount("30",money(wallet));
+        Long old=expense("5");
+        transactions.trash(user,old,new TransactionMutationRequest(0L,UUID.randomUUID()));
+        tx.executeWithoutResult(x->em.createNativeQuery("UPDATE transactions SET deleted_at=:date WHERE id=:id")
+                .setParameter("date",Instant.now().minus(java.time.Duration.ofDays(31)))
+                .setParameter("id",old).executeUpdate());
+        status(410,()->transactions.restore(user,old,new TransactionMutationRequest(1L,UUID.randomUUID())));
+        transactions.purgeExpiredTrash();
+        status(404,()->transactions.restore(user,old,new TransactionMutationRequest(1L,UUID.randomUUID())));
+        amount("90",money(bank));amount("30",money(wallet));
+    }
+
 }

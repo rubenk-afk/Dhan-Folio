@@ -1,6 +1,6 @@
 # Android preview build
 
-The current QR scanner APK is **Dhan-Folio-Android-QR-Preview.apk**, beside the project folder. The preceding appearance APK is also retained. The earlier **Dhan-Folio-Android-Preview.apk** is retained as the known-good build. It includes the app's JavaScript, the native UPI module and the notification library. Metro is unnecessary for this build. It connects to the local Spring backend at http://127.0.0.1:8092 through USB forwarding.
+The current transaction correction APK is **Dhan-Folio-Android-Transactions-Preview.apk**, beside the project folder. The QR, appearance and earlier known-good APKs are retained. It includes the app's JavaScript, the native UPI module and the notification library. Metro is unnecessary for this build. It connects to the local Spring backend at http://127.0.0.1:8092 through USB forwarding.
 
 1. Start **Start Lesson 11.command** on the Mac.
 2. Connect the OnePlus 11R over USB. Enable USB debugging on the phone and approve its debugging prompt.
@@ -32,3 +32,7 @@ The new APK was built from the current Light/Dark/System source with the same lo
 On the phone, start **Start Lesson 11.command** on the Mac, connect the OnePlus with USB debugging, then run **Install Android Preview.command**. It checks for the new APK, installs with `adb install -r`, and forwards phone port 8092 to the Mac. Open Dhan Folio and choose **Profile → Settings → Appearance**. Switch Light/Dark, choose System and change the phone's OS theme, fully close and reopen the app, then check Home, Activity, Pay, Insights, Profile, the transaction form, an input keyboard, and a reminder permission/dialog. Use fictional test data. Existing app data should still be present after the update; stop if Android reports a signature mismatch rather than uninstalling. SMS/notification capture requires separate on-device permission and a test message.
 
 The UPI handoff preview adds a pending local draft and explicit bank-check step; see [the payment walkthrough](12-upi-handoff.md).
+
+## Transaction correction update verification
+
+The new ARM64 APK passed Gradle release compilation and lint. It retains package `dev.dhanfolio.lesson`, versionCode `1`, and the same v2 signing certificate SHA-256 `fac61745dc0903786fb9ede62a962b399f7348f0bb6f899b8332667591033b9c`; Android can install it as an update with `adb install -r`. It contains `assets/index.android.bundle`. SHA-256: `9d646d09f9859dfb66d331cf0531e62ac751a68cb7c6e5084c12dd067b385b57`. The 97 backend and 24 JavaScript tests passed. No phone was attached, so data preservation after install, camera, UPI and notifications still need device checks. Use only fictional entries, and review an ordinary manual expense in **Activity → Transaction history**: edit its amount/account, move it to trash, then restore it. The prior APKs remain available for comparison.

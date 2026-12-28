@@ -91,6 +91,35 @@ public class TransactionController {
         return ResponseEntity.noContent().build();
     }
 
+    @GetMapping("/trash")
+    public List<com.pennypilot.dto.TrashedTransactionResponse> trash(Authentication authentication) {
+        return transactionService.getTrash((Long) authentication.getPrincipal());
+    }
+
+    @DeleteMapping("/{id}")
+    public ResponseEntity<Void> trashTransaction(@PathVariable Long id,
+            @Valid @RequestBody com.pennypilot.dto.TransactionMutationRequest request,
+            Authentication authentication) {
+        transactionService.trash((Long) authentication.getPrincipal(),id,request);
+        return ResponseEntity.noContent().build();
+    }
+
+    @PostMapping("/{id}/restore")
+    public ResponseEntity<Void> restoreTransaction(@PathVariable Long id,
+            @Valid @RequestBody com.pennypilot.dto.TransactionMutationRequest request,
+            Authentication authentication) {
+        transactionService.restore((Long) authentication.getPrincipal(),id,request);
+        return ResponseEntity.noContent().build();
+    }
+
+    @PatchMapping("/{id}/financial")
+    public ResponseEntity<Void> updateFinancial(@PathVariable Long id,
+            @Valid @RequestBody com.pennypilot.dto.UpdateFinancialTransactionRequest request,
+            Authentication authentication) {
+        transactionService.updateFinancial((Long) authentication.getPrincipal(), id, request);
+        return ResponseEntity.noContent().build();
+    }
+
     @PatchMapping("/{id}/category")
     public ResponseEntity<Void> updateTransactionCategory(
             @PathVariable Long id,

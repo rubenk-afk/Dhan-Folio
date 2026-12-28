@@ -28,7 +28,8 @@ async function raw(path, token, data, method) {
         400: 'Check the details and try again.',
         401: path === 'auth/login' ? 'Check your email and password.' : 'Session expired. Sign in again.',
         404: 'Account unavailable. Refresh your balances.',
-        409: 'The balance or account changed. Check your accounts and try again.'
+        409: 'The balance or account changed. Refresh and review before trying again.',
+        410: 'This trash entry has passed its 30-day restore window.'
       };
       if (provider) {
         Object.assign(messages, {

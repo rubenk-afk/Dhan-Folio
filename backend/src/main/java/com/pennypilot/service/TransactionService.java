@@ -343,7 +343,7 @@ public class TransactionService {
 
     private TransactionResponse toResponse(Transaction transaction) {
         return new TransactionResponse(
-                transaction.getId(),
+                transaction.getId(), transaction.getRevision(),
                 transaction.getType(),
                 transaction.getAmount(),
                 transaction.getDescription(),
@@ -371,15 +371,13 @@ public class TransactionService {
             Long transactionId,
             UpdateTransactionRequest request) {
 
-        // STEP 1: Find transaction belonging to user
-        Transaction transaction = transactionRepository
-                .findByIdAndUser_Id(transactionId, userId)
-                .orElseThrow(() ->
-                        new ResponseStatusException(
-                                HttpStatus.NOT_FOUND,
-                                "Transaction not found"
-                        )
-                );
+        User user=entityManager.find(User.class,userId,LockModeType.PESSIMISTIC_WRITE);
+        if(user==null) throw new ResponseStatusException(HttpStatus.UNAUTHORIZED,"User not found");
+        Transaction transaction=entityManager.find(Transaction.class,transactionId,LockModeType.PESSIMISTIC_WRITE);
+        if(transaction==null || !transaction.getUser().getId().equals(userId))
+            throw new ResponseStatusException(HttpStatus.NOT_FOUND,"Transaction not found");
+        if(request.getExpectedRevision()!=null && request.getExpectedRevision()!=transaction.getRevision())
+            throw new ResponseStatusException(HttpStatus.CONFLICT,"Transaction changed; refresh before editing");
 
         // STEP 2: Validate description
         String description = request.getDescription();
@@ -399,6 +397,159 @@ public class TransactionService {
         if (request.getOccurredAt() != null) transaction.setOccurredAt(validatedDate(request.getOccurredAt()));
         if (request.getMerchant() != null) transaction.setMerchant(optionalText(request.getMerchant(), 120));
         if (request.getNote() != null) transaction.setNote(optionalText(request.getNote(), 500));
+    }
+
+    @Transactional(readOnly = true)
+    public List<com.pennypilot.dto.TrashedTransactionResponse> getTrash(Long userId) {
+        @SuppressWarnings("unchecked")
+        List<Object[]> rows=entityManager.createNativeQuery("""
+                SELECT id,description,type,amount,deleted_at,revision FROM transactions
+                WHERE user_id=:owner AND deleted_at IS NOT NULL
+                  AND deleted_at >= :cutoff ORDER BY deleted_at DESC,id DESC
+                """).setParameter("owner",userId)
+                .setParameter("cutoff",java.time.Instant.now().minus(java.time.Duration.ofDays(30)))
+                .getResultList();
+        return rows.stream().map(row->new com.pennypilot.dto.TrashedTransactionResponse(
+                ((Number)row[0]).longValue(),(String)row[1],row[2].toString(),
+                (BigDecimal)row[3],((java.time.LocalDateTime)row[4]).toInstant(java.time.ZoneOffset.UTC),
+                ((Number)row[5]).longValue())).toList();
+    }
+
+    @Transactional
+    public void trash(Long userId,Long id,com.pennypilot.dto.TransactionMutationRequest request) {
+        lockUserForMutation(userId);
+        Transaction txn=lockedTransaction(userId,id);
+        String key=request.clientOperationId().toString();
+        if(txn.getDeletedAt()!=null) {
+            if(key.equals(txn.getLastDeleteKey()))return;
+            throw new ResponseStatusException(HttpStatus.CONFLICT,"Transaction is already in trash");
+        }
+        if(txn.getRevision()!=request.expectedRevision())
+            throw new ResponseStatusException(HttpStatus.CONFLICT,"Transaction changed; refresh before moving it to trash");
+        if(!"MANUAL".equals(txn.getPaymentSource())||hasFinancialLinks(id))
+            throw new ResponseStatusException(HttpStatus.CONFLICT,"Linked transaction cannot be moved to trash");
+        adjustBalances(userId,txn,true);
+        txn.setDeletedAt(java.time.Instant.now());txn.setLastDeleteKey(key);
+    }
+
+    @Transactional
+    public void restore(Long userId,Long id,com.pennypilot.dto.TransactionMutationRequest request) {
+        lockUserForMutation(userId);
+        Transaction txn=lockedTransaction(userId,id);
+        String key=request.clientOperationId().toString();
+        if(txn.getDeletedAt()==null) {
+            if(key.equals(txn.getLastRestoreKey()))return;
+            throw new ResponseStatusException(HttpStatus.CONFLICT,"Transaction is not in trash");
+        }
+        if(txn.getDeletedAt().isBefore(java.time.Instant.now().minus(java.time.Duration.ofDays(30))))
+            throw new ResponseStatusException(HttpStatus.GONE,"Trash retention has expired");
+        if(txn.getRevision()!=request.expectedRevision())
+            throw new ResponseStatusException(HttpStatus.CONFLICT,"Trash entry changed; refresh before restoring");
+        adjustBalances(userId,txn,false);
+        entityManager.flush();
+        int updated=entityManager.createNativeQuery("""
+                UPDATE transactions SET deleted_at=NULL,last_restore_key=:key,revision=revision+1
+                WHERE id=:id AND user_id=:owner AND deleted_at IS NOT NULL AND revision=:revision
+                """).setParameter("key",key).setParameter("id",id).setParameter("owner",userId)
+                .setParameter("revision",request.expectedRevision()).executeUpdate();
+        if(updated!=1)throw new ResponseStatusException(HttpStatus.CONFLICT,"Trash entry changed during restore");
+        entityManager.detach(txn);
+    }
+
+    @org.springframework.scheduling.annotation.Scheduled(cron="0 0 3 * * *",zone="UTC")
+    @Transactional
+    public void purgeExpiredTrash() {
+        entityManager.createNativeQuery("DELETE FROM transactions WHERE deleted_at < :cutoff")
+                .setParameter("cutoff",java.time.Instant.now().minus(java.time.Duration.ofDays(30)))
+                .executeUpdate();
+    }
+
+    private void lockUserForMutation(Long userId) {
+        if(entityManager.find(User.class,userId,LockModeType.PESSIMISTIC_WRITE)==null)
+            throw new ResponseStatusException(HttpStatus.UNAUTHORIZED,"User not found");
+    }
+    private Transaction lockedTransaction(Long userId,Long id) {
+        @SuppressWarnings("unchecked")
+        List<Transaction> rows=entityManager.createNativeQuery(
+                "SELECT * FROM transactions WHERE id=:id AND user_id=:owner FOR UPDATE",Transaction.class)
+                .setParameter("id",id).setParameter("owner",userId).getResultList();
+        if(rows.isEmpty())throw new ResponseStatusException(HttpStatus.NOT_FOUND,"Transaction not found");
+        return rows.getFirst();
+    }
+    private void adjustBalances(Long userId,Transaction txn,boolean reverse) {
+        java.util.Map<Long,BigDecimal> changes=new java.util.HashMap<>();
+        BigDecimal direction=reverse?BigDecimal.ONE:BigDecimal.ONE.negate();
+        if(txn.getSourceAccount()!=null)changes.merge(txn.getSourceAccount().getId(),
+                txn.getAmount().multiply(direction),BigDecimal::add);
+        if(txn.getDestinationAccount()!=null)changes.merge(txn.getDestinationAccount().getId(),
+                txn.getAmount().multiply(direction.negate()),BigDecimal::add);
+        for(Long id:changes.keySet().stream().sorted().toList()) {
+            Account account=lockAccount(id,userId);
+            BigDecimal balance=checkedBalance(account.getBalance().add(changes.get(id)));
+            if(balance.signum()<0)throw new ResponseStatusException(HttpStatus.CONFLICT,
+                    "Account balance would be negative");
+            account.setBalance(balance);
+        }
+    }
+
+    @Transactional
+    public void updateFinancial(Long userId, Long transactionId,
+            com.pennypilot.dto.UpdateFinancialTransactionRequest request) {
+        User user=entityManager.find(User.class,userId,LockModeType.PESSIMISTIC_WRITE);
+        if(user==null) throw new ResponseStatusException(HttpStatus.UNAUTHORIZED,"User not found");
+        Transaction txn=entityManager.find(Transaction.class,transactionId,LockModeType.PESSIMISTIC_WRITE);
+        if(txn==null || !txn.getUser().getId().equals(userId))
+            throw new ResponseStatusException(HttpStatus.NOT_FOUND,"Transaction not found");
+        if(request.expectedRevision()!=txn.getRevision())
+            throw new ResponseStatusException(HttpStatus.CONFLICT,"Transaction changed; refresh before editing");
+        if(!"MANUAL".equals(txn.getPaymentSource()) || hasFinancialLinks(transactionId))
+            throw new ResponseStatusException(HttpStatus.CONFLICT,"Linked transaction cannot change amount or accounts");
+        BigDecimal amount=request.amount();
+        if(amount==null || amount.signum()<=0 || amount.scale()>2 || amount.precision()-amount.scale()>17)
+            throw new ResponseStatusException(HttpStatus.BAD_REQUEST,"Invalid amount");
+        String description=request.description()==null?null:request.description().trim();
+        if(description==null || description.isEmpty() || description.length()>255)
+            throw new ResponseStatusException(HttpStatus.BAD_REQUEST,"Description must be between 1 and 255 characters");
+        Long source=request.sourceAccountId(),destination=request.destinationAccountId();
+        switch(txn.getType()) {
+            case EXPENSE -> { if(source==null || destination!=null) throw new ResponseStatusException(HttpStatus.BAD_REQUEST,"Expense needs one source account"); }
+            case INCOME -> { if(destination==null || source!=null) throw new ResponseStatusException(HttpStatus.BAD_REQUEST,"Income needs one destination account"); }
+            case TRANSFER -> { if(source==null || destination==null || source.equals(destination)) throw new ResponseStatusException(HttpStatus.BAD_REQUEST,"Transfer needs two different accounts"); }
+        }
+        Long oldSource=txn.getSourceAccount()==null?null:txn.getSourceAccount().getId();
+        Long oldDestination=txn.getDestinationAccount()==null?null:txn.getDestinationAccount().getId();
+        java.util.Map<Long,BigDecimal> changes=new java.util.HashMap<>();
+        if(oldSource!=null) changes.merge(oldSource,txn.getAmount(),BigDecimal::add);
+        if(oldDestination!=null) changes.merge(oldDestination,txn.getAmount().negate(),BigDecimal::add);
+        if(source!=null) changes.merge(source,amount.negate(),BigDecimal::add);
+        if(destination!=null) changes.merge(destination,amount,BigDecimal::add);
+        java.util.Map<Long,Account> locked=new java.util.HashMap<>();
+        for(Long id:changes.keySet().stream().sorted().toList()) locked.put(id,lockAccount(id,userId));
+        for(var entry:changes.entrySet()) {
+            Account account=locked.get(entry.getKey());
+            BigDecimal balance=checkedBalance(account.getBalance().add(entry.getValue()));
+            if(balance.signum()<0) throw new ResponseStatusException(HttpStatus.CONFLICT,"Account balance would be negative");
+            account.setBalance(balance);
+        }
+        txn.setSourceAccount(source==null?null:locked.get(source));
+        txn.setDestinationAccount(destination==null?null:locked.get(destination));
+        txn.setAmount(amount);
+        txn.setDescription(description);
+        if(request.occurredAt()!=null)txn.setOccurredAt(validatedDate(request.occurredAt()));
+        txn.setMerchant(optionalText(request.merchant(),120));
+        txn.setNote(optionalText(request.note(),500));
+    }
+
+    private boolean hasFinancialLinks(Long id) {
+        for(String sql:List.of(
+                "SELECT COUNT(*) FROM refunds WHERE original_transaction_id = :id",
+                "SELECT COUNT(*) FROM shared_expenses WHERE source_transaction_id = :id",
+                "SELECT COUNT(*) FROM upi_captures WHERE linked_transaction_id = :id",
+                "SELECT COUNT(*) FROM recurring_occurrences WHERE transaction_id = :id")) {
+            Number count=(Number)entityManager.createNativeQuery(sql).setParameter("id",id).getSingleResult();
+            if(count.longValue()>0)return true;
+        }
+        return false;
     }
 
     private java.time.Instant validatedDate(java.time.Instant date) {

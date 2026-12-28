@@ -12,6 +12,9 @@ public class UpdateTransactionRequest {
             message = "Description cannot exceed 255 characters"
     )
     private String description;
+    private Long expectedRevision;
+    public Long getExpectedRevision() { return expectedRevision; }
+    public void setExpectedRevision(Long value) { expectedRevision=value; }
 
     private java.time.Instant occurredAt;
     @Size(max = 120)

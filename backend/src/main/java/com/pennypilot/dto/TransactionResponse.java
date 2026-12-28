@@ -8,6 +8,7 @@ import java.time.Instant;
 public class TransactionResponse {
 
     private final Long id;
+    private final long revision;
     private final TransactionType type;
     private final BigDecimal amount;
     private final String description;
@@ -22,7 +23,7 @@ public class TransactionResponse {
 
 
     public TransactionResponse(
-            Long id,
+            Long id, long revision,
             TransactionType type,
             BigDecimal amount,
             String description,
@@ -32,6 +33,7 @@ public class TransactionResponse {
             Long categoryId, Instant occurredAt, String merchant, String note, String paymentSource) {
 
         this.id = id;
+        this.revision = revision;
         this.type = type;
         this.amount = amount;
         this.description = description;
@@ -47,6 +49,7 @@ public class TransactionResponse {
 
     public String getExactAmount() { return amount.toPlainString(); }
 
+    public long getRevision() { return revision; }
     public Long getId() {
         return id;
     }

@@ -1,5 +1,7 @@
 # Dhan Folio · Lesson 11
 
+[Connected transaction corrections and 30-day trash](learning/13-transaction-corrections.md) are now available for unlinked manual entries.
+
 [See what is complete and what remains](learning/completion-matrix.md).
 
 The Android Pay tab now has a guarded QR scanner and external UPI handoff. [Follow the cancel-only payment walkthrough](learning/12-upi-handoff.md).
