@@ -1,5 +1,5 @@
 import React,{useState,useEffect} from 'react';
-import {View, Switch} from 'react-native';
+import {View, Switch, Platform, Share} from 'react-native';
 import {Text,TextInput,useTheme} from './ui';
 import {Button,s,row,} from './ui';
 import {decimal} from './money';
@@ -97,6 +97,19 @@ export default function ProfileForm({profile,token,finish,run,busy,back}) {
           <Action label="I saved the codes" onPress={()=>setRecovery([])}/></View>}
         {events.length>0 && <><Text style={s.field}>Recent security activity</Text>{events.slice(0,10).map((e,i)=><Text key={i} style={s.muted}>{e.kind.replaceAll('_',' ').toLowerCase()} · {new Date(e.createdAt).toLocaleString()}</Text>)}</>}
       </>}
+      <Text style={s.field}>Your data</Text>
+      <Text style={s.muted}>Your export contains financial history and receipt images. Verify your password or authenticator code above, then save the file privately.</Text>
+      <Action label={Platform.OS==='web'?'Download my data':'Share my data export'} onPress={()=>run(async()=>{
+        const data=await request('privacy/export',token);
+        const content=JSON.stringify(data,null,2);
+        if(Platform.OS!=='web'){
+          if(content.length>2_000_000)throw Error('This export is too large for phone sharing. Download it from the web preview.');
+          await Share.share({message:content,title:'Dhan Folio data export'});return;
+        }
+        const url=URL.createObjectURL(new Blob([content],{type:'application/json;charset=utf-8'}));
+        const a=document.createElement('a');a.href=url;a.download='Dhan-Folio-export-'+new Date().toISOString().slice(0,10)+'.json';
+        document.body.appendChild(a);a.click();a.remove();setTimeout(()=>URL.revokeObjectURL(url),1000);
+      })}/>
       {vault.client!=='web' && <Action label={locked?'Disable biometric unlock':'Enable biometric unlock'} onPress={()=>run(async()=>{
         await vault.toggle(!locked);setLocked(!locked);
       })}/>}

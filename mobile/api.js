@@ -13,7 +13,7 @@ const vault=persistent?require('./vault'):null;
 async function raw(path, token, data, method) {
   const controller = new AbortController();
   const provider = path.includes('/supabase/');
-  const timer = setTimeout(() => controller.abort(), provider ? 25000 : 10000);
+  const timer = setTimeout(() => controller.abort(), path==='privacy/export'?60000:provider ? 25000 : 10000);
   try {
     const headers = {Accept: 'application/json'};
     if (persistent) headers['X-Folio-Client']=vault.client;
@@ -46,6 +46,7 @@ async function raw(path, token, data, method) {
         503: 'Authenticator setup is unavailable. Restart the local lesson server and try again.'
       });
       if(path==='auth/mfa') messages[403]='Authenticator code or recovery code is invalid, expired, or temporarily blocked.';
+      if(path==='privacy/export') messages[403]='Verify your password or authenticator code in Profile before downloading your data.';
       throw new ApiError(response.status, messages[response.status] || 'The server could not complete this request.');
     }
     return response.status === 204 ? null : await response.json();

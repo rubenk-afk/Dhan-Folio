@@ -44,7 +44,7 @@ public class SecurityConfig {
             var routes = new UrlBasedCorsConfigurationSource();
             for (String path : List.of("/api/auth/login", "/api/auth/logout", "/api/dashboard",
                     "/api/accounts", "/api/accounts/**", "/api/categories", "/api/categories/*", "/api/budgets", "/api/budgets/*", "/api/analytics/report", "/api/friends", "/api/groups", "/api/groups/**", "/api/upi/**", "/api/recurring", "/api/recurring/**", "/api/transactions", "/api/transactions/**", "/api/auth/supabase/**", "/api/auth/google", "/api/auth/google/challenge", "/api/auth/verification/**",
-                    "/api/profile", "/api/profile/**", "/api/security/**", "/api/auth/mfa", "/api/auth/refresh", "/api/auth/forget")) {
+                    "/api/profile", "/api/profile/**", "/api/security/**", "/api/privacy/**", "/api/auth/mfa", "/api/auth/refresh", "/api/auth/forget")) {
                 routes.registerCorsConfiguration(path, cors);
             }
             http.cors(c -> c.configurationSource(routes));
@@ -102,7 +102,7 @@ public class SecurityConfig {
 
                         .requestMatchers(HttpMethod.GET,
                                 "/actuator/health", "/actuator/health/liveness", "/actuator/health/readiness").permitAll()
-                        .requestMatchers("/api/profile", "/api/profile/**", "/api/auth/**", "/api/security/**").authenticated()
+                        .requestMatchers("/api/profile", "/api/profile/**", "/api/auth/**", "/api/security/**", "/api/privacy/**").authenticated()
                         .anyRequest().access((authn, context) -> new AuthorizationDecision(
                                 authn.get().getPrincipal() instanceof Long id &&
                                 (!persistent || users.existsByIdAndOnboardedTrue(id))))

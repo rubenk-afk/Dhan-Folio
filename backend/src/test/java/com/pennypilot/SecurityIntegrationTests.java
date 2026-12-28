@@ -139,6 +139,53 @@ class SecurityIntegrationTests extends MySqlIntegrationTest {
         assertEquals(403,call("POST","/api/auth/mfa",null,"{\"mfaToken\":\""+mfaToken+"\",\"code\":\""+recovery+"\"}").statusCode());
         assertEquals(200,call("POST","/api/auth/login",null,json.writeValueAsString(Map.of("email",other.getEmail(),"password","Test-only-Password1!"))).statusCode());
     }
+    @Test void privacyExportRequiresRecentProofAndContainsOnlyOwnedFinancialData() throws Exception {
+        assertEquals(403,call("GET","/api/privacy/export",bearer(token),null).statusCode());
+        assertEquals(403,call("GET","/api/privacy/export",bearer(otherToken),null).statusCode());
+        Account outsider=new Account();outsider.setUser(other);outsider.setName("Other private bank");
+        outsider.setType(AccountType.BANK);outsider.setBalance(new java.math.BigDecimal("50"));accounts.save(outsider);
+        var expense=call("POST","/api/transactions",bearer(token),json.writeValueAsString(Map.of(
+                "type","EXPENSE","amount","12.50","sourceAccountId",account,"description","Owner purchase")));
+        assertEquals(201,expense.statusCode());long transaction=body(expense).get("id").asLong();
+        assertEquals(201,call("POST","/api/transactions/"+transaction+"/refunds",bearer(token),
+                "{\"amount\":\"2.50\",\"reason\":\"Partial return\"}").statusCode());
+        jdbc.sql("INSERT INTO receipt_attachments(transaction_id,media_type,image) VALUES(:id,'image/jpeg',:image)")
+                .param("id",transaction).param("image","fictional receipt".getBytes(java.nio.charset.StandardCharsets.UTF_8)).update();
+        jdbc.sql("INSERT INTO categories(archived,name,type,user_id) VALUES(0,'Groceries','EXPENSE',:user)")
+                .param("user",owner.getId()).update();
+        long category=jdbc.sql("SELECT id FROM categories WHERE user_id=:user AND name='Groceries'")
+                .param("user",owner.getId()).query(Long.class).single();
+        jdbc.sql("INSERT INTO budgets(limit_amount,budget_month,budget_year,category_id,user_id) VALUES(100,12,2026,:category,:user)")
+                .param("category",category).param("user",owner.getId()).update();
+        jdbc.sql("INSERT INTO account_reconciliations(account_id,request_id,before_balance,after_balance,note,created_at) VALUES(:account,:key,100,90,'Demo count',UTC_TIMESTAMP(6))")
+                .param("account",account).param("key",UUID.randomUUID().toString()).update();
+        jdbc.sql("INSERT INTO loans(user_id,opening_account_id,direction,party,principal,outstanding,currency,created_at) VALUES(:user,:account,'LENT','Demo friend',5,5,'INR',UTC_TIMESTAMP(6))")
+                .param("user",owner.getId()).param("account",account).update();
+        jdbc.sql("INSERT INTO savings_goals(user_id,account_id,name,target_amount,created_at) VALUES(:user,:account,'Demo goal',200,UTC_TIMESTAMP(6))")
+                .param("user",owner.getId()).param("account",account).update();
+        assertEquals(200,call("POST","/api/security/reauth",bearer(token),
+                "{\"password\":\"Test-only-Password1!\"}").statusCode());
+        var exported=call("GET","/api/privacy/export",bearer(token),null);
+        assertEquals(200,exported.statusCode());assertTrue(exported.headers().firstValue("Content-Disposition").orElse("").contains("attachment"));
+        assertEquals("no-store",exported.headers().firstValue("Cache-Control").orElse(""));
+        var data=body(exported);assertEquals(1,data.get("version").asInt());
+        assertEquals(owner.getEmail(),data.get("profile").get("email").asText());
+        assertEquals(1,data.get("accounts").size());assertEquals(1,data.get("transactions").size());
+        assertEquals(1,data.get("refunds").size());assertEquals(1,data.get("budgets").size());
+        assertEquals(1,data.get("reconciliations").size());assertEquals(1,data.get("loans").size());
+        assertEquals(1,data.get("savingsGoals").size());assertEquals(1,data.get("receipts").size());
+        assertEquals(java.util.Base64.getEncoder().encodeToString("fictional receipt".getBytes(java.nio.charset.StandardCharsets.UTF_8)),
+                data.get("receipts").get(0).get("image").asText());
+        assertFalse(exported.body().contains(other.getEmail()));assertFalse(exported.body().contains("Other private bank"));
+        assertFalse(exported.body().contains(owner.getPasswordHash()));
+        for(String forbidden:List.of("password_hash","secret_cipher","recovery_codes","refresh_hash","request_fingerprint"))
+            assertFalse(exported.body().contains(forbidden));
+        assertEquals(200,call("POST","/api/security/reauth",bearer(otherToken),
+                "{\"password\":\"Test-only-Password1!\"}").statusCode());
+        var otherExport=body(call("GET","/api/privacy/export",bearer(otherToken),null));
+        assertEquals(1,otherExport.get("accounts").size());
+        assertFalse(otherExport.toString().contains("Owner purchase"));
+    }
     @Test void httpOwnershipCannotBeOverriddenByBodyOrQuery() throws Exception {
         var list=call("GET","/api/accounts?userId="+owner.getId(),bearer(otherToken),null);assertEquals(200,list.statusCode());assertEquals(0,body(list).size());
         String input=json.writeValueAsString(Map.of("userId",owner.getId(),"type","EXPENSE","amount",10,"sourceAccountId",account));
