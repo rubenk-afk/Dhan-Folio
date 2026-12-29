@@ -35,3 +35,13 @@ export async function write(key,value) {
       await secure.deleteItemAsync(old.id+'.'+index).catch(()=>{});
   }
 }
+export async function erase(key) {
+  const pointerKey='offline.'+key;
+  const pointer=await secure.getItemAsync(pointerKey);
+  await secure.deleteItemAsync(pointerKey);
+  if(!pointer)return;
+  const meta=JSON.parse(pointer);
+  if(!Number.isSafeInteger(meta.count) || meta.count<0 || meta.count>10000 || typeof meta.id!=='string')
+    throw Error('Offline cache metadata is damaged. Clear app storage on this device.');
+  for(let index=0;index<meta.count;index++)await secure.deleteItemAsync(meta.id+'.'+index);
+}

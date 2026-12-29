@@ -6,7 +6,8 @@ function fixture() {
   const records=new Map();
   const storage={
     async read(key){return structuredClone(records.get(key) || null);},
-    async write(key,value){records.set(key,structuredClone(value));}
+    async write(key,value){records.set(key,structuredClone(value));},
+    async erase(key){records.delete(key);}
   };
   let owner='1', network=true, lostReply=false, reject=false, balance=10000;
   const posted=new Map();
@@ -92,6 +93,15 @@ test('expired or signed-out offline access cannot open a saved ledger',async()=>
   await ledger.forget();
   assert.equal(await ledger.offline(),null);
 });
+test('deleting an account purges its saved ledger and active device hint',async()=>{
+  const f=fixture(),ledger=f.make();
+  await ledger.connect({sessionId:'session'});
+  await ledger.enqueue('1',payload('queued'));
+  await ledger.purge('1');
+  assert.equal(await f.storage.read('active'),null);
+  assert.equal(await ledger.read('1'),null);
+  assert.equal(await ledger.offline(),null);
+});
 
 test('native snapshot commits survive interrupted writes and preserve Unicode',async()=>{
   const fs=require('node:fs');
@@ -117,4 +127,7 @@ test('native snapshot commits survive interrupted writes and preserve Unicode',a
   remaining=1;
   await assert.rejects(exports.write('owner.1',{note:'B'.repeat(5000)}),/Storage full/);
   assert.equal((await exports.read('owner.1')).description,'Lunch ₹25.50');
+  await exports.erase('owner.1');
+  assert.equal(await exports.read('owner.1'),null);
+  assert.equal(values.size,0);
 });

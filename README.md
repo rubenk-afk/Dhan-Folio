@@ -1,5 +1,7 @@
 # Dhan Folio · Lesson 11
 
+[Local account deletion and privacy review](learning/account-deletion.md) explains the read-only impact preview, confirmation, local erasure and limits.
+
 [Manual currency transfer walkthrough](learning/18-currency-transfers.md) explains account currencies, exact amounts, rates, fees and report limits.
 
 [Loans and savings goals walkthrough](learning/17-loans-and-savings-goals.md) explains principal movements, repayments and account-based goal progress.

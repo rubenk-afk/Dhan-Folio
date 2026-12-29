@@ -164,5 +164,11 @@ class OfflineLedger {
   async forget() {
     return this.exclusive(() => this.storage.write('active', null));
   }
+  async purge(owner) {
+    return this.exclusive(async()=>{
+      await this.storage.erase('active');
+      await this.storage.erase(this.key(owner));
+    });
+  }
 }
 module.exports = {OfflineLedger};

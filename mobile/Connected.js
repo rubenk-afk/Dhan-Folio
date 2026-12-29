@@ -264,6 +264,15 @@ export default function Connected({practice}) {
     catch (e) {if (e.status!==401) setError('Signed out here. Server logout could not be confirmed.');}
     finally {clear();}
   }
+  async function afterLocalDeletion() {
+    let cleanupFailed=false;
+    if(recurringLesson)try{await reminders.stop();}catch{cleanupFailed=true;}
+    if(detection)detection.configure('',false,false);
+    if(offlineLesson)try{await offline.purge(profile.id);}catch{cleanupFailed=true;}
+    try{await vault.save(null);}catch{cleanupFailed=true;}
+    clear();
+    if(cleanupFailed)setError('The local account was deleted, but this device could not clear every cached item. Clear this app’s storage before using it again.');
+  }
   const sixth=['6','7','8','9','10','11'].includes(process.env.EXPO_PUBLIC_LESSON);
   function start(type) {
     if(sixth && ['INCOME','EXPENSE'].includes(type)) return run(async()=>{
@@ -458,7 +467,7 @@ export default function Connected({practice}) {
         <Button label="Add income" style={s.link} disabled={busy} onPress={()=>start('INCOME')}><Text style={s.linkText}>Add income</Text></Button>
       </View>}
       {restoring || !token || linking ? null : fourth && !profile ? <Button label="Load profile" onPress={()=>run(()=>enter(token))}><Text>Load profile</Text></Button> :
-        fourth && (editing || !profile.onboarded) ? <ProfileForm {...{profile,token,run,busy}} back={()=>{setEditing(false);if(!fiveTabs) setTab('Home');}} finish={async p=>{
+        fourth && (editing || !profile.onboarded) ? <ProfileForm {...{profile,token,run,busy}} onDeleted={afterLocalDeletion} back={()=>{setEditing(false);if(!fiveTabs) setTab('Home');}} finish={async p=>{
           setProfile(p);hide(p.hideBalances);setEditing(false);if(offlineLesson) await enter(token);else setData(await loadDashboard(token));
         }}/> : form ? <Button label="Save" style={s.primary} disabled={busy} onPress={()=>run(save)}>
         <Text style={s.primaryText}>{busy?'Saving…':form.uncertain?'Retry save':isAccount?'Save account':'Save entry'}</Text>

@@ -20,3 +20,13 @@ test('backup preview sends a selected envelope and no account selector',async t=
   assert.deepEqual(JSON.parse(request.body),{passphrase:'fictional long phrase',backup});
   assert.equal(request.headers.Authorization,'Bearer fictional-token');
 });
+test('local deletion submits only the reviewed token and exact confirmation',async t=>{
+  const fetch=t.mock.method(globalThis,'fetch',async()=>({ok:true,status:204}));
+  await api.request('privacy/deletion/confirm','fictional-token',{
+    previewToken:'fictional-preview',confirmation:'DELETE MY DHAN FOLIO DATA'});
+  const [url,request]=fetch.mock.calls[0].arguments;
+  assert.ok(url.endsWith('/api/privacy/deletion/confirm'));
+  assert.equal(request.headers.Authorization,'Bearer fictional-token');
+  assert.deepEqual(JSON.parse(request.body),{
+    previewToken:'fictional-preview',confirmation:'DELETE MY DHAN FOLIO DATA'});
+});

@@ -53,6 +53,11 @@ async function raw(path, token, data, method) {
         409:'Restore cannot proceed. Check the backup email, preview, and that this ledger is still empty.',
         413:'This backup is too large for the local preview.'
       });
+      if(path.startsWith('privacy/deletion')) Object.assign(messages,{
+        400:'Type the deletion confirmation exactly.',
+        403:'Verify your password or authenticator code before continuing.',
+        409:'The account changed after the impact preview. Review deletion again.'
+      });
       throw new ApiError(response.status, messages[response.status] || 'The server could not complete this request.');
     }
     return response.status === 204 ? null : await response.json();

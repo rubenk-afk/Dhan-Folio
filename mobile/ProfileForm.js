@@ -6,6 +6,7 @@ import {decimal} from './money';
 import {request} from './api';
 import * as vault from './vault';
 import BackupRestorePanel from './BackupRestorePanel';
+import AccountDeletionPanel from './AccountDeletionPanel';
 
 function Action({label,onPress,disabled=false}) {
   const {s,ink,muted,cream,green,serif,row,spread,palette,onCard,mode:appearanceMode}=useTheme();
@@ -16,7 +17,7 @@ function Input({label,value,set,numeric}) {
   return <><Text style={s.field}>{label}</Text><TextInput accessibilityLabel={label} style={s.input} value={value}
     maxLength={numeric?20:100} keyboardType={numeric?'decimal-pad':'default'} onChangeText={set}/></>;
 }
-export default function ProfileForm({profile,token,finish,run,busy,back}) {
+export default function ProfileForm({profile,token,finish,run,busy,back,onDeleted}) {
   const {s,ink,muted,cream,green,serif,row,spread,palette,onCard,mode:appearanceMode}=useTheme();
   const setup=!profile.onboarded;
   const [name,setName]=useState(profile.name);
@@ -58,7 +59,8 @@ export default function ProfileForm({profile,token,finish,run,busy,back}) {
       <Switch accessibilityLabel="Hide amounts by default" value={hidden} onValueChange={setHidden}/></View>
     <Button label="Save profile" disabled={busy} onPress={()=>run(save)} style={s.primary}>
       <Text style={s.primaryText}>{setup?'Create my ledger':'Save changes'}</Text></Button>
-    {setup && <BackupRestorePanel {...{token,run,busy}} onRestored={async()=>finish(await request('profile',token))}/>}
+    {setup && <><BackupRestorePanel {...{token,run,busy}} onRestored={async()=>finish(await request('profile',token))}/>
+      <AccountDeletionPanel {...{token,run,busy,onDeleted}}/></>}
     {!setup && <><Action label="Back" onPress={back}/>
       <Text style={s.heading}>Authenticator and security</Text>
       <Text style={s.muted}>When enabled, the authenticator protects new sign-ins and sensitive account changes.</Text>
@@ -113,6 +115,7 @@ export default function ProfileForm({profile,token,finish,run,busy,back}) {
         document.body.appendChild(a);a.click();a.remove();setTimeout(()=>URL.revokeObjectURL(url),1000);
       })}/>
       <BackupRestorePanel {...{token,run,busy}} onRestored={async()=>finish(await request('profile',token))}/>
+      <AccountDeletionPanel {...{token,run,busy,onDeleted}}/>
       {vault.client!=='web' && <Action label={locked?'Disable biometric unlock':'Enable biometric unlock'} onPress={()=>run(async()=>{
         await vault.toggle(!locked);setLocked(!locked);
       })}/>}

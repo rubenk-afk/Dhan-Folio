@@ -279,6 +279,106 @@ class SecurityIntegrationTests extends MySqlIntegrationTest {
         assertFalse(body(call("POST","/api/privacy/backup/preview",bearer(token),previewInput))
                 .get("restoreAvailable").asBoolean());
     }
+    @Test void localAccountDeletionRequiresReviewedImpactAndErasesOnlyDisposableOwner() throws Exception {
+        long user=owner.getId();
+        assertEquals(403,call("POST","/api/privacy/deletion/preview",bearer(token),"{}").statusCode());
+        jdbc.sql("INSERT INTO categories(user_id,name,type,archived) VALUES(:user,'Fictional food','EXPENSE',0)")
+                .param("user",user).update();
+        long category=jdbc.sql("SELECT id FROM categories WHERE user_id=:user AND name='Fictional food'")
+                .param("user",user).query(Long.class).single();
+        long transaction=body(call("POST","/api/transactions",bearer(token),json.writeValueAsString(Map.of(
+                "type","EXPENSE","amount","10.00","sourceAccountId",account,"categoryId",category,
+                "description","Disposable purchase")))).get("id").asLong();
+        assertEquals(201,call("POST","/api/transactions/"+transaction+"/refunds",bearer(token),
+                "{\"amount\":\"1.00\",\"reason\":\"Fixture refund\"}").statusCode());
+        jdbc.sql("INSERT INTO receipt_attachments(transaction_id,media_type,image) VALUES(:transaction,'image/jpeg',:image)")
+                .param("transaction",transaction).param("image","fixture image".getBytes()).update();
+        jdbc.sql("INSERT INTO budgets(user_id,category_id,limit_amount,budget_year,budget_month) VALUES(:user,:category,50,2026,12)")
+                .param("user",user).param("category",category).update();
+        jdbc.sql("INSERT INTO account_reconciliations(account_id,request_id,before_balance,after_balance,created_at) VALUES(:account,:key,91,91,UTC_TIMESTAMP(6))")
+                .param("account",account).param("key",UUID.randomUUID().toString()).update();
+        jdbc.sql("INSERT INTO loans(user_id,opening_account_id,direction,party,principal,outstanding,currency,created_at) VALUES(:user,:account,'LENT','Fictional party',5,5,'INR',UTC_TIMESTAMP(6))")
+                .param("user",user).param("account",account).update();
+        long loan=jdbc.sql("SELECT id FROM loans WHERE user_id=:user").param("user",user).query(Long.class).single();
+        jdbc.sql("INSERT INTO loan_events(loan_id,user_id,account_id,request_id,request_fingerprint,kind,amount,account_delta,balance_after,created_at) VALUES(:loan,:user,:account,:key,:fingerprint,'OPEN',5,-5,86,UTC_TIMESTAMP(6))")
+                .param("loan",loan).param("user",user).param("account",account).param("key",UUID.randomUUID().toString())
+                .param("fingerprint","0".repeat(64)).update();
+        jdbc.sql("INSERT INTO savings_goals(user_id,account_id,name,target_amount,created_at) VALUES(:user,:account,'Fixture goal',20,UTC_TIMESTAMP(6))")
+                .param("user",user).param("account",account).update();
+        jdbc.sql("INSERT INTO accounts(user_id,name,type,balance,opening_balance,currency,archived) VALUES(:user,'Foreign fixture','BANK',0,0,'USD',0)")
+                .param("user",user).update();
+        long foreign=jdbc.sql("SELECT id FROM accounts WHERE user_id=:user AND currency='USD'").param("user",user).query(Long.class).single();
+        jdbc.sql("INSERT INTO fx_transfers(user_id,source_account_id,destination_account_id,request_id,fingerprint,source_currency,destination_currency,source_amount,destination_amount,rate,source_fee,created_at) VALUES(:user,:source,:destination,:key,:fingerprint,'INR','USD',2,1,0.5,0,UTC_TIMESTAMP(6))")
+                .param("user",user).param("source",account).param("destination",foreign).param("key",UUID.randomUUID().toString())
+                .param("fingerprint","0".repeat(64)).update();
+        jdbc.sql("INSERT INTO recurring_plans(user_id,client_id,fingerprint,title,type,amount,source_id,first_date,next_date,frequency,reminder_days,auto_post,paused) VALUES(:user,:key,:fingerprint,'Fixture plan','EXPENSE',2,:account,CURDATE(),CURDATE(),'MONTHLY',1,0,0)")
+                .param("user",user).param("key",UUID.randomUUID().toString()).param("fingerprint","0".repeat(64)).param("account",account).update();
+        long plan=jdbc.sql("SELECT id FROM recurring_plans WHERE user_id=:user").param("user",user).query(Long.class).single();
+        jdbc.sql("INSERT INTO recurring_occurrences(plan_id,due_date,action) VALUES(:plan,CURDATE(),'SKIP')")
+                .param("plan",plan).update();
+        jdbc.sql("INSERT INTO friends(owner_id,name,archived,created_at,updated_at) VALUES(:user,'Fixture friend',0,UTC_TIMESTAMP(6),UTC_TIMESTAMP(6))")
+                .param("user",user).update();
+        long friend=jdbc.sql("SELECT id FROM friends WHERE owner_id=:user").param("user",user).query(Long.class).single();
+        jdbc.sql("INSERT INTO expense_groups(owner_id,name,archived,created_at,updated_at) VALUES(:user,'Fixture group',0,UTC_TIMESTAMP(6),UTC_TIMESTAMP(6))")
+                .param("user",user).update();
+        long group=jdbc.sql("SELECT id FROM expense_groups WHERE owner_id=:user").param("user",user).query(Long.class).single();
+        jdbc.sql("INSERT INTO expense_group_members(group_id,friend_id,active,joined_at) VALUES(:group,:friend,1,UTC_TIMESTAMP(6))")
+                .param("group",group).param("friend",friend).update();
+        jdbc.sql("INSERT INTO shared_expenses(owner_id,group_id,title,amount,spent_at,created_at,updated_at,voided,source_transaction_id) VALUES(:user,:group,'Fixture split',10,UTC_TIMESTAMP(6),UTC_TIMESTAMP(6),UTC_TIMESTAMP(6),0,:transaction)")
+                .param("user",user).param("group",group).param("transaction",transaction).update();
+        long shared=jdbc.sql("SELECT id FROM shared_expenses WHERE owner_id=:user").param("user",user).query(Long.class).single();
+        jdbc.sql("INSERT INTO shared_expense_splits(shared_expense_id,participant_key,amount,created_at) VALUES(:shared,'owner',10,UTC_TIMESTAMP(6))")
+                .param("shared",shared).update();
+        jdbc.sql("INSERT INTO group_settlements(owner_id,group_id,from_friend_id,amount,client_request_id,created_at,settled_at,voided) VALUES(:user,:group,:friend,2,:key,UTC_TIMESTAMP(6),UTC_TIMESTAMP(6),0)")
+                .param("user",user).param("group",group).param("friend",friend).param("key",UUID.randomUUID().toString()).update();
+        jdbc.sql("INSERT INTO upi_captures(user_id,client_event_id,direction,amount,source_package,occurred_at,received_at,status) VALUES(:user,:key,'DEBIT',1,'fixture.app',UTC_TIMESTAMP(6),UTC_TIMESTAMP(6),'PENDING_REVIEW')")
+                .param("user",user).param("key",UUID.randomUUID().toString()).update();
+        assertEquals(200,call("POST","/api/security/reauth",bearer(token),
+                "{\"password\":\"Test-only-Password1!\"}").statusCode());
+        JsonNode preview=body(call("POST","/api/privacy/deletion/preview",bearer(token),"{}"));
+        assertEquals(1,preview.get("counts").get("transactions").asInt());
+        assertEquals(1,preview.get("counts").get("sharedExpenses").asInt());
+        assertEquals(1,preview.get("counts").get("upiReviews").asInt());
+        String key=preview.get("previewToken").asText();
+        assertEquals(400,call("POST","/api/privacy/deletion/confirm",bearer(token),
+                json.writeValueAsString(Map.of("previewToken",key,"confirmation","NO"))).statusCode());
+        var input=json.writeValueAsString(Map.of("previewToken",key,"confirmation","DELETE MY DHAN FOLIO DATA"));
+        jdbc.sql("INSERT INTO categories(user_id,name,type,archived) VALUES(:user,'Changed after review','EXPENSE',0)")
+                .param("user",user).update();
+        assertEquals(409,call("POST","/api/privacy/deletion/confirm",bearer(token),input).statusCode());
+        assertEquals(1,jdbc.sql("SELECT COUNT(*) FROM users WHERE id=:user").param("user",user).query(Integer.class).single());
+        key=body(call("POST","/api/privacy/deletion/preview",bearer(token),"{}" )).get("previewToken").asText();
+        input=json.writeValueAsString(Map.of("previewToken",key,"confirmation","DELETE MY DHAN FOLIO DATA"));
+        assertEquals(204,call("POST","/api/privacy/deletion/confirm",bearer(token),input).statusCode());
+        assertEquals(0,jdbc.sql("SELECT COUNT(*) FROM users WHERE id=:user").param("user",user).query(Integer.class).single());
+        assertEquals(0,jdbc.sql("SELECT COUNT(*) FROM accounts WHERE user_id=:user").param("user",user).query(Integer.class).single());
+        assertEquals(0,jdbc.sql("SELECT COUNT(*) FROM auth_sessions WHERE user_id=:user").param("user",user).query(Integer.class).single());
+        assertEquals(401,call("GET","/api/auth/me",bearer(token),null).statusCode());
+        assertEquals(200,call("GET","/api/auth/me",bearer(otherToken),null).statusCode());
+    }
+    @Test void localDeletionRollsBackIfAnotherOwnersRecordReferencesItsFriend() throws Exception {
+        long user=owner.getId();
+        jdbc.sql("INSERT INTO friends(owner_id,name,archived,created_at,updated_at) VALUES(:user,'Owner fixture friend',0,UTC_TIMESTAMP(6),UTC_TIMESTAMP(6))")
+                .param("user",user).update();
+        long friend=jdbc.sql("SELECT id FROM friends WHERE owner_id=:user").param("user",user).query(Long.class).single();
+        jdbc.sql("INSERT INTO expense_groups(owner_id,name,archived,created_at,updated_at) VALUES(:user,'Other fixture group',0,UTC_TIMESTAMP(6),UTC_TIMESTAMP(6))")
+                .param("user",other.getId()).update();
+        long group=jdbc.sql("SELECT id FROM expense_groups WHERE owner_id=:user").param("user",other.getId()).query(Long.class).single();
+        // Simulate an invalid cross-owner foreign key that the normal API would reject.
+        jdbc.sql("INSERT INTO expense_group_members(group_id,friend_id,active,joined_at) VALUES(:group,:friend,1,UTC_TIMESTAMP(6))")
+                .param("group",group).param("friend",friend).update();
+        assertEquals(200,call("POST","/api/security/reauth",bearer(token),
+                "{\"password\":\"Test-only-Password1!\"}").statusCode());
+        String preview=body(call("POST","/api/privacy/deletion/preview",bearer(token),"{}"))
+                .get("previewToken").asText();
+        assertEquals(409,call("POST","/api/privacy/deletion/confirm",bearer(token),
+                json.writeValueAsString(Map.of("previewToken",preview,"confirmation","DELETE MY DHAN FOLIO DATA"))).statusCode());
+        assertEquals(1,jdbc.sql("SELECT COUNT(*) FROM users WHERE id=:user").param("user",user).query(Integer.class).single());
+        assertEquals(1,jdbc.sql("SELECT COUNT(*) FROM accounts WHERE user_id=:user").param("user",user).query(Integer.class).single());
+        assertEquals(1,jdbc.sql("SELECT COUNT(*) FROM friends WHERE owner_id=:user").param("user",user).query(Integer.class).single());
+        assertEquals(1,jdbc.sql("SELECT COUNT(*) FROM expense_group_members WHERE group_id=:group")
+                .param("group",group).query(Integer.class).single());
+    }
     @Test void httpOwnershipCannotBeOverriddenByBodyOrQuery() throws Exception {
         var list=call("GET","/api/accounts?userId="+owner.getId(),bearer(otherToken),null);assertEquals(200,list.statusCode());assertEquals(0,body(list).size());
         String input=json.writeValueAsString(Map.of("userId",owner.getId(),"type","EXPENSE","amount",10,"sourceAccountId",account));
