@@ -43,7 +43,7 @@ public class BackupRestoreService {
     private static final Map<String,Set<String>> RESTORED_FIELDS=Map.ofEntries(
             Map.entry("accounts",Set.of("id","name","type","archived","balance","opening_balance","currency","provider","created_at")),
             Map.entry("categories",Set.of("id","name","type","archived")),
-            Map.entry("transactions",Set.of("id","type","amount","category_id","source_account_id","destination_account_id",
+            Map.entry("transactions",Set.of("id","type","amount","native_amount","native_currency","ledger_per_native","conversion_date","category_id","source_account_id","destination_account_id",
                     "description","merchant","note","payment_source","occurred_at","created_at","revision","deleted_at")),
             Map.entry("refunds",Set.of("id","original_transaction_id","account_id","amount","reason","created_at")),
             Map.entry("budgets",Set.of("id","category_id","limit_amount","budget_year","budget_month","rollover_mode",
@@ -170,7 +170,7 @@ public class BackupRestoreService {
     static void validateRestorable(JsonNode root){
         EncryptedBackupService.validate(root);
         int version=root.path("version").asInt();
-        if(version!=4 && version!=5 && version!=6 && version!=7)throw conflict("This older backup has incomplete duplicate or timestamp history; create a fresh backup before restoring");
+        if(version!=4 && version!=5 && version!=6 && version!=7 && version!=8)throw conflict("This older backup has incomplete duplicate or timestamp history; create a fresh backup before restoring");
         Set<String> rootFields=new HashSet<>(Set.of("format","version","exportedAt","profile"));
         rootFields.addAll(Set.of(SECTIONS));
         if(!rootFields.containsAll(root.propertyNames()))throw conflict("Backup has fields this restore version does not understand");
@@ -214,14 +214,41 @@ public class BackupRestoreService {
                     (type.equals("TRANSFER") && (source==null || destination==null || source.equals(destination) || category!=null)))
                 throw invalid("Invalid transaction accounts");
             if(category!=null && !type.equals(categoryTypes.get(category)))throw invalid("Transaction category type differs");
-            if(source!=null && !currency.equals(accountCurrencies.get(source)))throw invalid("Transaction source currency differs");
-            if(destination!=null && !currency.equals(accountCurrencies.get(destination)))throw invalid("Transaction destination currency differs");
+            if(version>=8 && (!row.has("native_amount") || !row.has("native_currency") ||
+                    !row.has("ledger_per_native") || !row.has("conversion_date")))
+                throw invalid("Missing foreign conversion snapshot fields");
+            boolean foreign=row.hasNonNull("native_amount") || row.hasNonNull("native_currency") ||
+                    row.hasNonNull("ledger_per_native") || row.hasNonNull("conversion_date");
+            BigDecimal accountValue=value;
+            if(foreign){
+                if(!row.hasNonNull("native_amount") || !row.hasNonNull("native_currency") ||
+                        !row.hasNonNull("ledger_per_native") || !row.hasNonNull("conversion_date") || type.equals("TRANSFER"))
+                    throw invalid("Incomplete foreign conversion snapshot");
+                String nativeCurrency=string(row,"native_currency",3,false);
+                Long linkedAccount=source==null?destination:source;
+                if(linkedAccount==null || nativeCurrency.equals(currency) ||
+                        !nativeCurrency.equals(accountCurrencies.get(linkedAccount)))throw invalid("Foreign entry currency differs");
+                accountValue=amount(row,"native_amount",true);
+                BigDecimal converted=accountValue.multiply(rate(row,"ledger_per_native"))
+                        .setScale(2,java.math.RoundingMode.HALF_UP);
+                if(converted.compareTo(value)!=0)throw invalid("Foreign ledger amount differs from conversion snapshot");
+                java.sql.Date conversionDate=date(row,"conversion_date",false);
+                java.time.LocalDate transactionDay=time(row,"occurred_at",false).toInstant(java.time.ZoneOffset.UTC)
+                        .atZone(ValuationRateService.ZONE).toLocalDate();
+                if(conversionDate.toLocalDate().isAfter(transactionDay) ||
+                        conversionDate.toLocalDate().isBefore(java.time.LocalDate.of(1900,1,1)))
+                    throw invalid("Foreign rate date falls outside the transaction period");
+            }else{
+                if(source!=null && !currency.equals(accountCurrencies.get(source)))throw invalid("Transaction source currency differs");
+                if(destination!=null && !currency.equals(accountCurrencies.get(destination)))throw invalid("Transaction destination currency differs");
+            }
             string(row,"description",255,true);string(row,"merchant",120,true);string(row,"note",500,true);
             oneOf(string(row,"payment_source",12,false),"transaction payment source",Set.of("MANUAL","UPI"));
+            if(foreign && !"MANUAL".equals(row.path("payment_source").asText()))throw invalid("Foreign entry must be manual");
             time(row,"occurred_at",false);time(row,"created_at",false);
             if(!row.path("revision").isIntegralNumber() || row.path("revision").asLong()<0)throw invalid("Invalid transaction revision");
             LocalDateTime deleted=time(row,"deleted_at",true);
-            if(deleted==null){if(source!=null)add(totals,source,value.negate());if(destination!=null)add(totals,destination,value);}
+            if(deleted==null){if(source!=null)add(totals,source,accountValue.negate());if(destination!=null)add(totals,destination,accountValue);}
             transactions.put(transaction,row);
         }
         Map<Long,BigDecimal> refunded=new HashMap<>();
@@ -230,6 +257,7 @@ public class BackupRestoreService {
             JsonNode original=transactions.get(transaction);if(original==null || !"EXPENSE".equals(original.path("type").asText()) ||
                     original.path("deleted_at").isString() || id(original,"source_account_id")!=account)
                 throw invalid("Invalid refund original purchase");
+            if(original.hasNonNull("native_amount"))throw invalid("Foreign refunds are unsupported");
             BigDecimal value=amount(row,"amount",true);string(row,"reason",255,true);time(row,"created_at",false);
             refunded.merge(transaction,value,BigDecimal::add);add(totals,account,value);
         }
@@ -412,6 +440,7 @@ public class BackupRestoreService {
             if(source!=null){JsonNode entry=transactions.get(source);
                 if(payer!=null || !linkedExpenses.add(source) || entry==null ||
                         !"EXPENSE".equals(entry.path("type").asText()) || time(entry,"deleted_at",true)!=null ||
+                        entry.hasNonNull("native_amount") ||
                         amount(entry,"amount",true).compareTo(value)!=0)throw invalid("Invalid linked shared purchase");
             }
             string(row,"title",120,false);string(row,"description",500,true);
@@ -610,9 +639,13 @@ public class BackupRestoreService {
             categories.put(id(row,"id"),lastId());
         }
         for(JsonNode row:snapshot.path("transactions")){
-            jdbc.sql("INSERT INTO transactions(user_id,type,amount,category_id,source_account_id,destination_account_id,description,merchant,note,payment_source,occurred_at,created_at,revision,deleted_at) "+
-                    "VALUES(:user,:type,:amount,:category,:source,:destination,:description,:merchant,:note,:payment,:occurred,:created,:revision,:deleted)")
+            jdbc.sql("INSERT INTO transactions(user_id,type,amount,native_amount,native_currency,ledger_per_native,conversion_date,category_id,source_account_id,destination_account_id,description,merchant,note,payment_source,occurred_at,created_at,revision,deleted_at) "+
+                    "VALUES(:user,:type,:amount,:nativeAmount,:nativeCurrency,:rate,:conversionDate,:category,:source,:destination,:description,:merchant,:note,:payment,:occurred,:created,:revision,:deleted)")
                     .param("user",user).param("type",string(row,"type",20,false)).param("amount",amount(row,"amount",true))
+                    .param("nativeAmount",row.hasNonNull("native_amount")?amount(row,"native_amount",true):null)
+                    .param("nativeCurrency",string(row,"native_currency",3,true))
+                    .param("rate",row.hasNonNull("ledger_per_native")?rate(row,"ledger_per_native"):null)
+                    .param("conversionDate",date(row,"conversion_date",true))
                     .param("category",mapped(categories,optionalId(row,"category_id")))
                     .param("source",mapped(accounts,optionalId(row,"source_account_id")))
                     .param("destination",mapped(accounts,optionalId(row,"destination_account_id")))

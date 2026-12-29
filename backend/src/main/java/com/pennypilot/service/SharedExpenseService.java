@@ -154,6 +154,8 @@ public class SharedExpenseService {
                         "Source transaction must be an expense"
                 );
             }
+            if(sourceTransaction.getNativeAmount()!=null)
+                throw badRequest("Foreign-currency payments cannot yet link to shared expenses");
 
             if (sourceTransaction.getAmount()
                     .compareTo(total) != 0) {

@@ -47,6 +47,24 @@ public class Transaction {
     @Column(nullable = false, precision = 19, scale = 2)
     private BigDecimal amount;
 
+    @Column(name="native_amount",precision=19,scale=2)
+    private BigDecimal nativeAmount;
+    @Column(name="native_currency",length=3)
+    private String nativeCurrency;
+    @Column(name="ledger_per_native",precision=24,scale=12)
+    private BigDecimal ledgerPerNative;
+    @Column(name="conversion_date")
+    private java.time.LocalDate conversionDate;
+    public BigDecimal getNativeAmount(){return nativeAmount;}
+    public void setNativeAmount(BigDecimal value){nativeAmount=value;}
+    public String getNativeCurrency(){return nativeCurrency;}
+    public void setNativeCurrency(String value){nativeCurrency=value;}
+    public BigDecimal getLedgerPerNative(){return ledgerPerNative;}
+    public void setLedgerPerNative(BigDecimal value){ledgerPerNative=value;}
+    public java.time.LocalDate getConversionDate(){return conversionDate;}
+    public void setConversionDate(java.time.LocalDate value){conversionDate=value;}
+    public BigDecimal getAccountAmount(){return nativeAmount==null?amount:nativeAmount;}
+
     @Column(length = 255)
     private String description;
 

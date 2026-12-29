@@ -63,6 +63,10 @@ async function raw(path, token, data, method) {
         404:'The account or category is unavailable. Refresh and review again.',
         409:'A selected row now matches ledger history, duplicates an import, or exceeds the balance. Compare again.'
       });
+      if(path==='transactions' && data?.nativeAmount) Object.assign(messages,{
+        400:'Check the native amount, manual rate, ledger amount and rate date. Native amount × rate must equal the ledger amount rounded to two decimals.',
+        409:'The foreign account or entry changed. Refresh balances and review before retrying.'
+      });
       throw new ApiError(response.status, messages[response.status] || 'The server could not complete this request.');
     }
     return response.status === 204 ? null : await response.json();

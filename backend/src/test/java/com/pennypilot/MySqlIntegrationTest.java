@@ -8,7 +8,7 @@ import org.springframework.test.context.ActiveProfiles;
 /** No DB_URL/DB_PASSWORD fallback: the production database cannot be selected by accident. */
 @SpringBootTest(webEnvironment = SpringBootTest.WebEnvironment.RANDOM_PORT)
 @ActiveProfiles("test")
-abstract class MySqlIntegrationTest {
+public abstract class MySqlIntegrationTest {
     @DynamicPropertySource
     static void isolatedDatabase(DynamicPropertyRegistry r) {
         String url = System.getenv("TEST_DB_URL");

@@ -59,6 +59,8 @@ export default function LedgerManager({initial,token,currency,hidden,run,busy,cl
       throw Error('Resolve the earlier saved change to this transaction before editing it again.');
     try {await request(path,token,payload,method);}
     catch(e) {
+      if(draft.nativeAmount && (e.status===0 || e.status>=500))
+        throw Error('Foreign transaction change is unconfirmed. Reconnect and refresh before retrying; it is not queued offline.');
       if(!offlineLedger || !offlineCache || (e.status!==0 && e.status<500)) throw e;
       const state=await offlineLedger.enqueueMutation(offlineCache.owner,{kind,id:draft.id,payload});
       onOfflineChange(state);
@@ -76,6 +78,13 @@ export default function LedgerManager({initial,token,currency,hidden,run,busy,cl
     const payload=accounts?{name,provider:draft.provider || ''}:{description:name,merchant:draft.merchant || '',note:draft.note || '',expectedRevision:draft.revision};
     const changed=!accounts && ((draft.amountEdit!==undefined && draft.amountEdit!==draft.exactAmount) ||
       draft.sourceAccountId!==draft.originalSourceId || draft.destinationAccountId!==draft.originalDestinationId);
+    if(draft.nativeAmount && changed)
+      throw Error('Foreign amount, rate and account changes need reviewed trash and a new online entry.');
+    if(draft.nativeAmount){
+      await request(path,token,payload,'PATCH');
+      if(refreshOffline)await refreshOffline();
+      await load();return;
+    }
     if(changed || (!accounts && draft.paymentSource==='MANUAL' && offlineLedger)){
       const amount=require('./money').decimal(draft.amountEdit===undefined?draft.exactAmount:draft.amountEdit);
       if(!amount) throw Error('Enter a positive amount with up to two decimal places.');
@@ -100,7 +109,8 @@ export default function LedgerManager({initial,token,currency,hidden,run,busy,cl
     {!!notice && <Text accessibilityRole="alert" style={s.muted}>{notice}</Text>}
     {draft && trashView ? <>
       <Text style={s.title}>{draft.description || 'Transaction'} · {draft.type}</Text>
-      <Text style={s.muted}>{money(draft.amount)} · Removed {new Date(draft.deletedAt).toLocaleDateString()}</Text>
+      <Text style={s.muted}>{money(draft.exactAmount||draft.amount)} · Removed {new Date(draft.deletedAt).toLocaleDateString()}</Text>
+      {!!draft.nativeAmount&&<Text style={s.muted}>Native amount · {money(draft.exactNativeAmount||draft.nativeAmount,draft.nativeCurrency)}</Text>}
       <Action label="Restore transaction" disabled={busy} go={()=>run(async()=>{
         const key=draft.restoreKey || randomUUID();setDraft({...draft,restoreKey:key});
         if(await mutate('restore',{expectedRevision:draft.revision,clientOperationId:key},
@@ -110,6 +120,7 @@ export default function LedgerManager({initial,token,currency,hidden,run,busy,cl
       <Action label="Back to list" disabled={busy} go={()=>setDraft(null)}/>
     </> : draft ? <>
       <Text style={s.muted}>{draft.type} · {money(accounts?draft.exactBalance:draft.exactAmount,accounts?draft.currency:currency)}</Text>
+      {!!draft.nativeAmount&&<Text style={s.muted}>Native amount · {money(draft.exactNativeAmount||draft.nativeAmount,draft.nativeCurrency)} · manual rate {draft.ledgerPerNative} dated {draft.conversionDate}. Financial edits require trash and a new online entry.</Text>}
       {accounts && archived ? <Action label="Restore account" disabled={busy} go={()=>run(async()=>{
         await request('accounts/'+draft.id+'/restore',token,{});await load(false);
       })}/> : <>
@@ -117,10 +128,10 @@ export default function LedgerManager({initial,token,currency,hidden,run,busy,cl
           <Field label="Provider" value={draft.provider} change={v=>edit('provider',v)} max={120}/></> :
           <><Text style={s.field}>Amount · {currency}</Text><TextInput accessibilityLabel="Edit transaction amount" style={s.input}
             value={draft.amountEdit===undefined?draft.exactAmount:draft.amountEdit}
-            keyboardType="decimal-pad" onChangeText={v=>edit('amountEdit',v)}/>
+            keyboardType="decimal-pad" editable={!draft.nativeAmount} onChangeText={v=>edit('amountEdit',v)}/>
             <Text style={s.field}>{draft.type==='INCOME'?'To':'From'} account</Text>
             {accountRows.map(a=><Action key={'source'+a.id} label={(draft.type==='INCOME'?draft.destinationAccountId:draft.sourceAccountId)===a.id?'✓ '+a.name:a.name}
-              disabled={busy} go={()=>edit(draft.type==='INCOME'?'destinationAccountId':'sourceAccountId',a.id)}/>)}
+              disabled={busy||!!draft.nativeAmount} go={()=>edit(draft.type==='INCOME'?'destinationAccountId':'sourceAccountId',a.id)}/>)}
             {draft.type==='TRANSFER'&&<><Text style={s.field}>To account</Text>{accountRows.map(a=><Action key={'dest'+a.id}
               label={draft.destinationAccountId===a.id?'✓ '+a.name:a.name} disabled={busy}
               go={()=>edit('destinationAccountId',a.id)}/>)}</>}
@@ -159,7 +170,7 @@ export default function LedgerManager({initial,token,currency,hidden,run,busy,cl
       {items===null ? <Action label={busy?'Loading…':'Load list'} disabled={busy} go={()=>run(()=>load())}/> :
         !rows.length ? <Text style={s.muted}>No matching {accounts?'accounts':'transactions'}.</Text> :
         rows.map(r=><Button key={r.id} label={accounts?r.name:r.description} style={s.item} disabled={busy} onPress={()=>{setDraft({...r,originalSourceId:r.sourceAccountId,originalDestinationId:r.destinationAccountId});setTrashConfirm(false);}}>
-          <Text style={s.title}>{accounts?r.name:r.description}</Text><Text style={s.muted}>{r.type} · {money(accounts?r.exactBalance:(trashView?r.amount:r.exactAmount),accounts?r.currency:currency)}
+          <Text style={s.title}>{accounts?r.name:r.description}</Text><Text style={s.muted}>{r.type} · {money(accounts?r.exactBalance:r.exactAmount||r.amount,accounts?r.currency:currency)}
           {!accounts && ' · '+new Date(trashView?r.deletedAt:r.occurredAt).toLocaleDateString()}</Text></Button>)}
     </>}
   </View>;

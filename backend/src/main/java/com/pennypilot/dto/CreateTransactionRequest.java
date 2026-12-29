@@ -16,6 +16,17 @@ public class CreateTransactionRequest {
     @Digits(integer = 17, fraction = 2)
     private BigDecimal amount;
 
+    // Optional, explicit snapshot for an online manual foreign-currency income or expense.
+    private BigDecimal nativeAmount;
+    private BigDecimal ledgerPerNative;
+    private java.time.LocalDate conversionDate;
+    public BigDecimal getNativeAmount(){return nativeAmount;}
+    public void setNativeAmount(BigDecimal value){nativeAmount=value;}
+    public BigDecimal getLedgerPerNative(){return ledgerPerNative;}
+    public void setLedgerPerNative(BigDecimal value){ledgerPerNative=value;}
+    public java.time.LocalDate getConversionDate(){return conversionDate;}
+    public void setConversionDate(java.time.LocalDate value){conversionDate=value;}
+
     @Size(max = 255)
     private String description;
 

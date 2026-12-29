@@ -23,6 +23,7 @@ import StatementReview from './StatementReview';
 import LoanGoalManager from './LoanGoalManager';
 import FxTransferManager from './FxTransferManager';
 import ValuationRates from './ValuationRates';
+import {kolkataToday} from './valuationDate';
 import BudgetManager from './BudgetManager';
 import LedgerManager from './LedgerManager';
 import ProfileForm from './ProfileForm';
@@ -144,7 +145,9 @@ function Home({currency,data, hidden, hide, start, busy,viewActivity,manageRates
       return <View key={t.id} style={[row,s.item,{gap:12}]}>
         <View style={[s.circle,{backgroundColor}]}><Feather name={icon} size={17} color={color}/></View>
         <View style={{flex:1}}><Text style={s.title}>{t.description || label}</Text>
-          <Text style={s.muted}>{date} · {route}</Text></View>
+          <Text style={s.muted}>{date} · {route}</Text>
+          {t.nativeAmount&&<Text style={s.muted}>{hidden?'Foreign amount hidden':
+            t.nativeCurrency+' '+t.nativeAmount+' at a recorded manual rate'}</Text>}</View>
         <Text style={[s.title,{color,maxWidth:'54%'}]}>
           {hidden?'':t.type==='EXPENSE'?'−':t.type==='INCOME'?'+':''}{money(t.amount)}
         </Text>
@@ -295,8 +298,10 @@ export default function Connected({practice}) {
   }
   function begin(type,categories) {
     setError('');
-    setForm({type, categories, occurredAt:new Date().toISOString(), name:'', value:'', accountType:'BANK', accountCurrency:currency, from:data.accounts.find(a=>(a.currency||currency)===currency)?.id,
-      to:data.accounts[type==='TRANSFER'?1:0]?.id, requestId:randomUUID()});
+    const ledgerAccounts=data.accounts.filter(a=>(a.currency||currency)===currency);
+    setForm({type, categories, occurredAt:new Date().toISOString(), name:'', value:'', ledgerValue:'',ledgerPerNative:'',
+      conversionDate:kolkataToday(),accountType:'BANK', accountCurrency:currency, from:ledgerAccounts[0]?.id,
+      to:ledgerAccounts[type==='TRANSFER'?1:0]?.id, requestId:randomUUID()});
   }
   async function save() {
     if (isAccount) {
@@ -311,9 +316,20 @@ export default function Connected({practice}) {
         throw e;
       }
     } else {
-      const payload = transaction(form,data.accounts.filter(a=>(a.currency||currency)===currency),form.requestId);
+      const chosen=data.accounts.find(a=>a.id===(form.type==='INCOME'?form.to:form.from));
+      const foreign=form.type!=='TRANSFER' && chosen && (chosen.currency||currency)!==currency;
+      const payload = transaction(form,form.type==='TRANSFER'?data.accounts.filter(a=>(a.currency||currency)===currency):data.accounts,form.requestId);
       if(form.categoryId) payload.categoryId=form.categoryId;
-      if(offlineLesson) {
+      if(foreign){
+        const ledgerAmount=decimal(form.ledgerValue);
+        if(!ledgerAmount || !/^\d{1,12}(\.\d{1,12})?$/.test(form.ledgerPerNative) ||
+            !/[1-9]/.test(form.ledgerPerNative) || !/^\d{4}-\d{2}-\d{2}$/.test(form.conversionDate))
+          throw Error('Enter the exact ledger amount, positive manual rate and rate date. The server checks their conversion.');
+        payload.nativeAmount=payload.amount;payload.amount=ledgerAmount;
+        payload.ledgerPerNative=form.ledgerPerNative;payload.conversionDate=form.conversionDate;
+        payload.occurredAt=form.occurredAt;
+      }
+      if(offlineLesson && !foreign) {
         payload.occurredAt=form.occurredAt;
         const state=await offline.enqueue(cache.owner,payload);
         displayCache(state);setForm(null);setSyncStatus('Saved on this device · waiting to sync');
@@ -324,7 +340,8 @@ export default function Connected({practice}) {
       catch (e) {
         if (e.status===0 || e.status>=500) {
           setForm({...form,uncertain:true});
-          throw new Error('Save unconfirmed. Retry this entry with the same request ID, or go back and refresh to check.');
+          throw new Error((foreign?'Foreign entries require an online connection. ':'')+
+            'Save unconfirmed. Retry this entry with the same request ID, or go back and refresh to check.');
         }
         throw e;
       }
@@ -402,6 +419,9 @@ export default function Connected({practice}) {
     setManagement(section);setEditing(false);setError('');
   }
   const page = form?.type || management || (linking?'link':token?tab:'login');
+  const selectedEntryAccount=form && !isAccount && form.type!=='TRANSFER' ?
+    data?.accounts.find(a=>a.id===(form.type==='INCOME'?form.to:form.from)):null;
+  const foreignEntry=!!selectedEntryAccount && (selectedEntryAccount.currency||currency)!==currency;
   return <SafeAreaView style={{flex:1,backgroundColor:cream}}>
     <StatusBar style={appearanceMode==='dark'?'light':'dark'}/>
     <KeyboardAvoidingView style={{flex:1}} behavior={Platform.OS==='ios'?'padding':undefined}>
@@ -428,20 +448,32 @@ export default function Connected({practice}) {
           cancel={()=>{setLinking(false);setError('');}} resend={beginLink}/> : form ? <>
         <Text style={s.heading}>{isAccount?'Add account':actions[form.type][0]}</Text>
         <Text style={s.muted}>{isAccount?'Enter the balance you already have.':form.type==='TRANSFER'?
-          'Record money moved between accounts. No payment is sent.':(offlineLesson?'This entry saves on this device, then syncs when connected.':'This entry updates the selected account in MySQL.')}</Text>
+          'Record money moved between accounts. No payment is sent.':foreignEntry?
+          'This foreign entry saves online with a fixed manual conversion snapshot.':
+          (offlineLesson?'This entry saves on this device, then syncs when connected.':'This entry updates the selected account in MySQL.')}</Text>
         <Field label="Name" value={form.name} editable={editable} maxLength={100} placeholder={isAccount?'e.g. Savings':form.type==='INCOME'?'e.g. Freelance work':form.type==='TRANSFER'?'e.g. ATM':'e.g. Tea'}
           onChangeText={name=>update({name})}/>
-        <Field label={(isAccount?'Opening balance · ':'Amount · ')+(isAccount?form.accountCurrency:currency)} value={form.value} placeholder="0.00" editable={editable}
+        <Field label={(isAccount?'Opening balance · ':'Amount · ')+(isAccount?form.accountCurrency:
+          (selectedEntryAccount?.currency||currency))} value={form.value} placeholder="0.00" editable={editable}
           keyboardType="decimal-pad" maxLength={20} onChangeText={value=>update({value})}/>
+        {foreignEntry && <>
+          <Text style={s.muted}>Foreign entries save online with an exact manual conversion snapshot. Reports and category budgets use the ledger amount; the account changes by the native amount. Foreign refunds and financial edits need a separate correction workflow.</Text>
+          <Field label={'Ledger amount · '+currency} value={form.ledgerValue} placeholder="0.00" editable={editable}
+            keyboardType="decimal-pad" maxLength={20} onChangeText={ledgerValue=>update({ledgerValue})}/>
+          <Field label={currency+' per 1 foreign unit'} value={form.ledgerPerNative} placeholder="0.00" editable={editable}
+            keyboardType="decimal-pad" maxLength={28} onChangeText={ledgerPerNative=>update({ledgerPerNative})}/>
+          <Field label="Conversion rate date · YYYY-MM-DD" value={form.conversionDate} editable={editable}
+            maxLength={10} onChangeText={conversionDate=>update({conversionDate})}/>
+        </>}
         {!!form.categories?.length && <Choices label="Category" selected={form.categoryId || 0} disabled={!editable}
           options={[{id:0,name:'Uncategorized'},...form.categories]} onChange={categoryId=>update({categoryId})}/>}
         {isAccount ? <><Choices label="Type" selected={form.accountType} options={accountChoices} disabled={!editable}
           onChange={accountType=>update({accountType})}/><Choices label="Currency" selected={form.accountCurrency}
           options={['INR','USD','EUR','GBP','AED'].map(id=>({id,name:id}))} disabled={!editable}
           onChange={accountCurrency=>update({accountCurrency})}/></> : <>
-          {form.type!=='INCOME' && <Choices label="From" selected={form.from} options={data.accounts.filter(a=>(a.currency||currency)===currency)}
+          {form.type!=='INCOME' && <Choices label="From" selected={form.from} options={form.type==='TRANSFER'?data.accounts.filter(a=>(a.currency||currency)===currency):data.accounts}
             disabled={!editable} onChange={from=>update({from,...(form.to===from?{to:form.from}:{})})}/>}
-          {form.type!=='EXPENSE' && <Choices label="To" selected={form.to} options={data.accounts.filter(a=>(a.currency||currency)===currency)}
+          {form.type!=='EXPENSE' && <Choices label="To" selected={form.to} options={form.type==='TRANSFER'?data.accounts.filter(a=>(a.currency||currency)===currency):data.accounts}
             disabled={!editable} onChange={to=>update({to,...(form.from===to?{from:form.to}:{})})}/>}
         </>}
       </> : null}

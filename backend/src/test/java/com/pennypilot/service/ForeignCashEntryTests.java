@@ -1,0 +1,156 @@
+package com.pennypilot.service;
+
+import com.pennypilot.MySqlIntegrationTest;
+import com.pennypilot.dto.CreateRefundRequest;
+import com.pennypilot.dto.CreateBudgetRequest;
+import com.pennypilot.dto.CreateTransactionRequest;
+import com.pennypilot.dto.TransactionMutationRequest;
+import com.pennypilot.dto.UpdateFinancialTransactionRequest;
+import com.pennypilot.entity.*;
+import com.pennypilot.repository.AccountRepository;
+import com.pennypilot.repository.CategoryRepository;
+import com.pennypilot.repository.UserRepository;
+import org.junit.jupiter.api.Test;
+import org.springframework.beans.factory.annotation.Autowired;
+import org.springframework.jdbc.core.simple.JdbcClient;
+import org.springframework.web.server.ResponseStatusException;
+import tools.jackson.databind.json.JsonMapper;
+
+import java.math.BigDecimal;
+import java.time.Instant;
+import java.time.LocalDate;
+import java.time.ZoneId;
+import java.util.List;
+import java.util.Map;
+import java.util.UUID;
+
+import static org.junit.jupiter.api.Assertions.*;
+
+class ForeignCashEntryTests extends MySqlIntegrationTest {
+    @Autowired UserRepository users;
+    @Autowired AccountRepository accounts;
+    @Autowired CategoryRepository categories;
+    @Autowired TransactionService transactions;
+    @Autowired RefundService refunds;
+    @Autowired AnalyticsService analytics;
+    @Autowired BudgetService budgets;
+    @Autowired PrivacyExportService exports;
+    @Autowired EncryptedBackupService backups;
+    @Autowired BackupRestoreService restore;
+    @Autowired JdbcClient jdbc;
+    final JsonMapper json=JsonMapper.builder().build();
+    final ZoneId zone=ZoneId.of("Asia/Kolkata");
+
+    User user(){return users.save(new User("Fictional FX",UUID.randomUUID()+"@example.invalid","fixture"));}
+    Account account(User user,String currency,String opening){
+        Account account=new Account();account.setUser(user);account.setType(AccountType.BANK);
+        account.setName("Fixture "+currency);account.setCurrency(currency);
+        account.setBalance(new BigDecimal(opening));account.setOpeningBalance(new BigDecimal(opening));
+        account.setCreatedAt(Instant.now());return accounts.save(account);
+    }
+    CreateTransactionRequest entry(TransactionType type,Account account,String nativeAmount,String ledgerAmount,String rate){
+        CreateTransactionRequest request=new CreateTransactionRequest();request.setType(type);
+        request.setDescription("Fictional foreign entry");request.setAmount(new BigDecimal(ledgerAmount));
+        request.setNativeAmount(new BigDecimal(nativeAmount));request.setLedgerPerNative(new BigDecimal(rate));
+        request.setConversionDate(LocalDate.now(zone));request.setOccurredAt(Instant.now());
+        request.setClientRequestId(UUID.randomUUID());
+        if(type==TransactionType.EXPENSE)request.setSourceAccountId(account.getId());
+        else request.setDestinationAccountId(account.getId());
+        return request;
+    }
+    void status(int expected,Runnable action){assertEquals(expected,assertThrows(ResponseStatusException.class,action::run).getStatusCode().value());}
+    void balance(Account account,String expected){assertEquals(0,new BigDecimal(expected).compareTo(accounts.findById(account.getId()).orElseThrow().getBalance()));}
+
+    @Test void postingUsesNativeCashAndFixedLedgerAmountWithReplayAndOwnerChecks(){
+        User owner=user(),other=user();Account usd=account(owner,"USD","10.00");
+        Category category=new Category();category.setUser(owner);category.setName("Fictional groceries");
+        category.setType(TransactionType.EXPENSE);category=categories.save(category);
+        var expense=entry(TransactionType.EXPENSE,usd,"2.00","160.50","80.25");
+        expense.setCategoryId(category.getId());
+        long id=transactions.createTransaction(owner.getId(),expense);
+        assertEquals(id,transactions.createTransaction(owner.getId(),expense));balance(usd,"8.00");
+        var shown=transactions.getTransactionById(owner.getId(),id);
+        assertEquals("2.00",shown.getExactNativeAmount());assertEquals("USD",shown.getNativeCurrency());
+        assertEquals(0,new BigDecimal("160.50").compareTo(shown.getAmount()));
+        status(404,()->transactions.getTransactionById(other.getId(),id));
+        expense.setAmount(new BigDecimal("161.00"));
+        status(409,()->transactions.createTransaction(owner.getId(),expense));balance(usd,"8.00");
+        var income=entry(TransactionType.INCOME,usd,"1.00","80.25","80.25");
+        transactions.createTransaction(owner.getId(),income);balance(usd,"9.00");
+        var month=LocalDate.now(zone);
+        var report=analytics.getMonthlySummary(owner.getId(),month.getYear(),month.getMonthValue());
+        assertEquals(0,new BigDecimal("160.50").compareTo(report.getTotalExpenses()));
+        assertEquals(0,new BigDecimal("80.25").compareTo(report.getTotalIncome()));
+        CreateBudgetRequest budget=new CreateBudgetRequest();budget.setCategoryId(category.getId());
+        budget.setYear(month.getYear());budget.setMonth(month.getMonthValue());
+        budget.setLimitAmount(new BigDecimal("200.00"));budgets.createBudget(owner.getId(),budget);
+        assertEquals("160.50",budgets.getMonthlyBudgets(owner.getId(),month.getYear(),month.getMonthValue())
+                .getFirst().getExactSpent());
+        assertEquals(0,BigDecimal.ZERO.compareTo(analytics.getMonthlySummary(other.getId(),month.getYear(),month.getMonthValue()).getTotalExpenses()));
+    }
+
+    @Test void invalidConversionsAndUnsupportedRefundOrFinancialEditCannotMoveCash(){
+        User owner=user(),other=user();Account usd=account(owner,"USD","10.00"),foreign=account(other,"USD","10.00");
+        var bad=entry(TransactionType.EXPENSE,usd,"2.00","160.51","80.25");
+        status(400,()->transactions.createTransaction(owner.getId(),bad));balance(usd,"10.00");
+        bad.setAmount(new BigDecimal("160.50"));bad.setConversionDate(LocalDate.now(zone).plusDays(1));
+        status(400,()->transactions.createTransaction(owner.getId(),bad));
+        bad.setConversionDate(LocalDate.now(zone));bad.setSourceAccountId(foreign.getId());
+        status(404,()->transactions.createTransaction(owner.getId(),bad));
+        bad.setSourceAccountId(usd.getId());long id=transactions.createTransaction(owner.getId(),bad);balance(usd,"8.00");
+        CreateRefundRequest refund=new CreateRefundRequest();refund.setAmount(new BigDecimal("1.00"));
+        status(409,()->refunds.createRefund(owner.getId(),id,refund));balance(usd,"8.00");
+        var edit=new UpdateFinancialTransactionRequest(0L,new BigDecimal("160.50"),usd.getId(),null,
+                "Changed",null,null,null);
+        status(409,()->transactions.updateFinancial(owner.getId(),id,edit));balance(usd,"8.00");
+    }
+
+    @Test void reviewedTrashAndRestoreUseNativeAmountAndExportValidatesSnapshot(){
+        User owner=user();Account usd=account(owner,"USD","10.00");
+        var request=entry(TransactionType.EXPENSE,usd,"2.00","160.50","80.25");
+        long id=transactions.createTransaction(owner.getId(),request);balance(usd,"8.00");
+        var revision=transactions.getTransactionById(owner.getId(),id).getRevision();
+        var delete=new TransactionMutationRequest(revision,UUID.randomUUID());
+        transactions.trash(owner.getId(),id,delete);transactions.trash(owner.getId(),id,delete);balance(usd,"10.00");
+        var trashed=transactions.getTrash(owner.getId()).stream().filter(t->t.id()==id).findFirst().orElseThrow();
+        assertEquals("USD",trashed.nativeCurrency());
+        assertEquals("160.50",trashed.exactAmount());
+        assertEquals("2.00",trashed.exactNativeAmount());
+        var restore=new TransactionMutationRequest(trashed.revision(),UUID.randomUUID());
+        transactions.restore(owner.getId(),id,restore);transactions.restore(owner.getId(),id,restore);balance(usd,"8.00");
+        var snapshot=exports.export(owner.getId());assertEquals(8,snapshot.get("version"));
+        BackupRestoreService.validateRestorable(json.readTree(json.writeValueAsString(snapshot)));
+        @SuppressWarnings("unchecked") var rows=(List<Map<String,Object>>)snapshot.get("transactions");
+        rows.getFirst().put("native_amount","3.00");
+        assertThrows(ResponseStatusException.class,()->BackupRestoreService.validateRestorable(
+                json.readTree(json.writeValueAsString(snapshot))));
+    }
+
+    @Test void encryptedBackupRestoresForeignSnapshotIntoTheSameDisposableEmptyLedger(){
+        User owner=user();Account usd=account(owner,"USD","10.00");
+        long entry=transactions.createTransaction(owner.getId(),
+                entry(TransactionType.EXPENSE,usd,"2.00","160.50","80.25"));
+        String phrase="fictional foreign backup phrase";
+        var envelope=backups.create(owner.getId(),phrase);
+        // This fixture alone is cleared to exercise the empty-ledger restore boundary.
+        jdbc.sql("DELETE FROM transactions WHERE user_id=:owner").param("owner",owner.getId()).update();
+        jdbc.sql("DELETE FROM accounts WHERE user_id=:owner").param("owner",owner.getId()).update();
+        UUID session=UUID.randomUUID();var preview=restore.preview(owner.getId(),session,phrase,envelope);
+        assertTrue(preview.restoreAvailable(),preview.message());
+        assertEquals(1,preview.counts().get("transactions"));
+        var result=restore.restore(owner.getId(),session,phrase,envelope,preview.restoreToken(),"RESTORE MY EMPTY LEDGER");
+        assertEquals("RESTORED",result.status());
+        assertEquals("ALREADY_RESTORED",restore.restore(owner.getId(),session,phrase,envelope,
+                preview.restoreToken(),"RESTORE MY EMPTY LEDGER").status());
+        var restored=jdbc.sql("SELECT t.amount,t.native_amount,t.native_currency,t.ledger_per_native,a.balance "+
+                "FROM transactions t JOIN accounts a ON a.id=t.source_account_id WHERE t.user_id=:owner")
+                .param("owner",owner.getId()).query((rs,n)->List.of(rs.getBigDecimal(1),rs.getBigDecimal(2),
+                        rs.getString(3),rs.getBigDecimal(4),rs.getBigDecimal(5))).single();
+        assertEquals(0,new BigDecimal("160.50").compareTo((BigDecimal)restored.get(0)));
+        assertEquals(0,new BigDecimal("2.00").compareTo((BigDecimal)restored.get(1)));
+        assertEquals("USD",restored.get(2));
+        assertEquals(0,new BigDecimal("80.25").compareTo((BigDecimal)restored.get(3)));
+        assertEquals(0,new BigDecimal("8.00").compareTo((BigDecimal)restored.get(4)));
+        assertNotEquals(entry,transactions.getUserTransactions(owner.getId()).getFirst().getId());
+    }
+}

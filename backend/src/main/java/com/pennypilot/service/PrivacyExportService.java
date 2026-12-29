@@ -29,11 +29,11 @@ public class PrivacyExportService {
         var profile=rows("SELECT id,email,name,verified_phone,onboarded,ledger_currency,reimbursement_mode,hide_balances FROM users WHERE id=:user",user);
         if(profile.size()!=1)throw new ResponseStatusException(HttpStatus.UNAUTHORIZED);
         var result=new LinkedHashMap<String,Object>();
-        result.put("format","dhan-folio-user-export");result.put("version",7);result.put("exportedAt",Instant.now().toString());
+        result.put("format","dhan-folio-user-export");result.put("version",8);result.put("exportedAt",Instant.now().toString());
         result.put("profile",profile.get(0));
         result.put("accounts",rows("SELECT id,name,type,archived,balance,opening_balance,currency,provider,created_at FROM accounts WHERE user_id=:user ORDER BY id",user));
         result.put("categories",rows("SELECT id,name,type,archived FROM categories WHERE user_id=:user ORDER BY id",user));
-        result.put("transactions",rows("SELECT id,type,amount,category_id,source_account_id,destination_account_id,description,merchant,note,payment_source,occurred_at,created_at,revision,deleted_at FROM transactions WHERE user_id=:user ORDER BY id",user));
+        result.put("transactions",rows("SELECT id,type,amount,native_amount,native_currency,ledger_per_native,conversion_date,category_id,source_account_id,destination_account_id,description,merchant,note,payment_source,occurred_at,created_at,revision,deleted_at FROM transactions WHERE user_id=:user ORDER BY id",user));
         result.put("refunds",rows("SELECT id,original_transaction_id,account_id,amount,reason,created_at FROM refunds WHERE user_id=:user ORDER BY id",user));
         result.put("budgets",rows("SELECT id,category_id,limit_amount,budget_year,budget_month,rollover_mode,period_start,period_end,planned_amount FROM budgets WHERE user_id=:user ORDER BY id",user));
         result.put("reconciliations",rows("SELECT r.id,r.account_id,r.before_balance,r.after_balance,r.note,r.created_at FROM account_reconciliations r JOIN accounts a ON a.id=r.account_id WHERE a.user_id=:user ORDER BY r.id",user));

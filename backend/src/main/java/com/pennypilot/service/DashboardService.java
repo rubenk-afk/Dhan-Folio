@@ -34,7 +34,7 @@ public class DashboardService {
     public record Balance(String id, String name, AccountType type, String currency, String balance,
                           String ledgerValue,String valuationRate,LocalDate rateDate,Instant rateRecordedAt,String valuationStatus) {}
     public record Activity(String id, TransactionType type, String description, String amount,
-                           Instant occurredAt, String sourceId, String destinationId) {}
+                           String nativeAmount,String nativeCurrency,Instant occurredAt, String sourceId, String destinationId) {}
     public record Snapshot(String total,String ledgerCurrency,boolean estimated,List<Balance> accounts, List<Activity> recent) {}
 
     @Transactional(readOnly = true, isolation = Isolation.REPEATABLE_READ)
@@ -66,7 +66,8 @@ public class DashboardService {
         var total=complete?balances.stream().map(a->new BigDecimal(a.ledgerValue())).reduce(BigDecimal.ZERO,BigDecimal::add):null;
         var recent = transactions.findTop20ByUser_IdOrderByOccurredAtDescIdDesc(userId).stream()
                 .map(t -> new Activity(t.getId().toString(), t.getType(), t.getDescription(),
-                        money(t.getAmount()), t.getOccurredAt(),
+                        money(t.getAmount()), t.getNativeAmount()==null?null:money(t.getNativeAmount()),
+                        t.getNativeCurrency(),t.getOccurredAt(),
                         t.getSourceAccount() == null ? null : t.getSourceAccount().getId().toString(),
                         t.getDestinationAccount() == null ? null : t.getDestinationAccount().getId().toString()))
                 .toList();

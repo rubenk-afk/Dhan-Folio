@@ -136,7 +136,8 @@ public class EncryptedBackupService {
         if(root==null || !root.isObject() || !"dhan-folio-user-export".equals(root.path("format").asText()) ||
                 (root.path("version").asInt()!=1 && root.path("version").asInt()!=2 &&
                         root.path("version").asInt()!=3 && root.path("version").asInt()!=4 &&
-                        root.path("version").asInt()!=5 && root.path("version").asInt()!=6 && root.path("version").asInt()!=7) ||
+                        root.path("version").asInt()!=5 && root.path("version").asInt()!=6 && root.path("version").asInt()!=7 &&
+                        root.path("version").asInt()!=8) ||
                 !root.path("profile").isObject() ||
                 root.path("profile").path("email").asText().isBlank() || root.path("exportedAt").asText().isBlank())throw bad();
         try{Instant.parse(root.path("exportedAt").asText());}catch(Exception invalid){throw bad();}

@@ -113,6 +113,9 @@ public class RefundService {
                     "Only expenses can be refunded"
             );
         }
+        if(original.getNativeAmount()!=null)
+            throw new ResponseStatusException(HttpStatus.CONFLICT,
+                    "Foreign-currency refunds need a separate native refund and conversion workflow");
 
         // STEP 5: Calculate previous refunds
         BigDecimal alreadyRefunded =

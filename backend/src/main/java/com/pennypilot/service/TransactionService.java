@@ -24,6 +24,9 @@ import org.springframework.transaction.annotation.Transactional;
 import org.springframework.web.server.ResponseStatusException;
 
 import java.math.BigDecimal;
+import java.math.RoundingMode;
+import java.time.LocalDate;
+import java.time.ZoneId;
 import java.util.List;
 import com.pennypilot.dto.UpdateTransactionRequest;
 import com.pennypilot.dto.UpdateTransactionCategoryRequest;
@@ -89,6 +92,9 @@ public class TransactionService {
         String requestKey = request.getClientRequestId() == null ? null : request.getClientRequestId().toString();
         String fingerprint = com.pennypilot.util.RequestFingerprint.of(request.getType(), amount.setScale(2),
                 description, request.getSourceAccountId(), request.getDestinationAccountId(), request.getCategoryId());
+        if(request.getNativeAmount()!=null || request.getLedgerPerNative()!=null || request.getConversionDate()!=null)
+            fingerprint=com.pennypilot.util.RequestFingerprint.of(fingerprint,request.getNativeAmount(),
+                    request.getLedgerPerNative(),request.getConversionDate());
         // Preserve idempotency for request IDs created before metadata was supported.
         if (occurredAt != null || merchant != null || note != null) {
             fingerprint = com.pennypilot.util.RequestFingerprint.of(fingerprint, occurredAt, merchant, note);
@@ -145,6 +151,8 @@ public class TransactionService {
         // ACCOUNT VALIDATION
         Account source = null;
         Account destination = null;
+        BigDecimal accountAmount=amount;
+        String nativeCurrency=null;
 
         Long sourceId = request.getSourceAccountId();
         Long destinationId = request.getDestinationAccountId();
@@ -160,10 +168,12 @@ public class TransactionService {
                     );
                 }
 
-                destination = lockAccount(destinationId, userId);
+                destination = lockAccount(destinationId, userId, true);
+                accountAmount=accountAmount(request,destination,user,paymentSource,occurredAt,amount);
+                if(request.getNativeAmount()!=null)nativeCurrency=destination.getCurrency();
 
                 destination.setBalance(
-                        checkedBalance(destination.getBalance().add(amount))
+                        checkedBalance(destination.getBalance().add(accountAmount))
                 );
             }
 
@@ -176,12 +186,16 @@ public class TransactionService {
                     );
                 }
 
-                source = lockAccount(sourceId, userId);
+                source = lockAccount(sourceId, userId, true);
+                accountAmount=accountAmount(request,source,user,paymentSource,occurredAt,amount);
+                if(request.getNativeAmount()!=null)nativeCurrency=source.getCurrency();
 
-                deductBalance(source, amount);
+                deductBalance(source, accountAmount);
             }
 
             case TRANSFER -> {
+                if(request.getNativeAmount()!=null || request.getLedgerPerNative()!=null || request.getConversionDate()!=null)
+                    throw new ResponseStatusException(HttpStatus.BAD_REQUEST,"Use the explicit currency transfer workflow");
 
                 if (sourceId == null ||
                         destinationId == null ||
@@ -228,6 +242,12 @@ public class TransactionService {
         transaction.setRequestFingerprint(requestKey == null ? null : fingerprint);
         transaction.setType(request.getType());
         transaction.setAmount(amount);
+        if(nativeCurrency!=null){
+            transaction.setNativeAmount(accountAmount);
+            transaction.setNativeCurrency(nativeCurrency);
+            transaction.setLedgerPerNative(request.getLedgerPerNative());
+            transaction.setConversionDate(request.getConversionDate());
+        }
 
         transaction.setDescription(
                 request.getDescription() == null
@@ -265,6 +285,12 @@ public class TransactionService {
     private Account lockAccount(
             Long accountId,
             Long userId) {
+        return lockAccount(accountId,userId,false);
+    }
+
+    private Account lockAccount(
+            Long accountId,
+            Long userId, boolean allowForeign) {
 
         Account account = entityManager.find(
                 Account.class,
@@ -295,12 +321,42 @@ public class TransactionService {
             );
         }
 
-        if (!account.getCurrency().equals(account.getUser().getLedgerCurrency())) {
+        if (!allowForeign && !account.getCurrency().equals(account.getUser().getLedgerCurrency())) {
             throw new ResponseStatusException(HttpStatus.CONFLICT,
                     "Use the explicit currency transfer workflow for non-ledger-currency accounts");
         }
 
         return account;
+    }
+
+    private BigDecimal accountAmount(CreateTransactionRequest request,Account account,User user,
+                                     String paymentSource,java.time.Instant occurredAt,BigDecimal ledgerAmount){
+        boolean foreign=!account.getCurrency().equals(user.getLedgerCurrency());
+        BigDecimal nativeAmount=request.getNativeAmount(),rate=request.getLedgerPerNative();
+        LocalDate rateDate=request.getConversionDate();
+        if(!foreign){
+            if(nativeAmount!=null || rate!=null || rateDate!=null)
+                throw new ResponseStatusException(HttpStatus.BAD_REQUEST,"Conversion details require a foreign-currency account");
+            return ledgerAmount;
+        }
+        if(nativeAmount==null && rate==null && rateDate==null)
+            throw new ResponseStatusException(HttpStatus.CONFLICT,
+                    "Foreign-currency account needs an explicit native amount and conversion snapshot");
+        if(!"MANUAL".equals(paymentSource) || request.getClientRequestId()==null || nativeAmount==null ||
+                nativeAmount.signum()<=0 || nativeAmount.scale()<0 || nativeAmount.scale()>2 ||
+                nativeAmount.precision()-nativeAmount.scale()>17 || rate==null || rate.signum()<=0 ||
+                rate.scale()<0 || rate.scale()>12 || rate.precision()-rate.scale()>12 || rateDate==null)
+            throw new ResponseStatusException(HttpStatus.BAD_REQUEST,
+                    "Foreign income and expense need an exact native amount, dated manual rate and request ID");
+        LocalDate transactionDate=(occurredAt==null?java.time.Instant.now():occurredAt)
+                .atZone(ZoneId.of("Asia/Kolkata")).toLocalDate();
+        if(rateDate.isAfter(transactionDate) || rateDate.isBefore(LocalDate.of(1900,1,1)))
+            throw new ResponseStatusException(HttpStatus.BAD_REQUEST,"Rate date must be on or before the transaction date");
+        BigDecimal converted=nativeAmount.multiply(rate).setScale(2,RoundingMode.HALF_UP);
+        if(converted.compareTo(ledgerAmount)!=0)
+            throw new ResponseStatusException(HttpStatus.BAD_REQUEST,
+                    "Ledger amount must equal native amount multiplied by the manual rate, rounded to two decimals");
+        return nativeAmount;
     }
 
     private BigDecimal checkedBalance(BigDecimal value) {
@@ -351,6 +407,8 @@ public class TransactionService {
                 transaction.getId(), transaction.getRevision(),
                 transaction.getType(),
                 transaction.getAmount(),
+                transaction.getNativeAmount(),transaction.getNativeCurrency(),
+                transaction.getLedgerPerNative(),transaction.getConversionDate(),
                 transaction.getDescription(),
 
                 transaction.getSourceAccount() == null
@@ -408,7 +466,7 @@ public class TransactionService {
     public List<com.pennypilot.dto.TrashedTransactionResponse> getTrash(Long userId) {
         @SuppressWarnings("unchecked")
         List<Object[]> rows=entityManager.createNativeQuery("""
-                SELECT id,description,type,amount,deleted_at,revision FROM transactions
+                SELECT id,description,type,amount,native_amount,native_currency,deleted_at,revision FROM transactions
                 WHERE user_id=:owner AND deleted_at IS NOT NULL
                   AND deleted_at >= :cutoff ORDER BY deleted_at DESC,id DESC
                 """).setParameter("owner",userId)
@@ -416,8 +474,11 @@ public class TransactionService {
                 .getResultList();
         return rows.stream().map(row->new com.pennypilot.dto.TrashedTransactionResponse(
                 ((Number)row[0]).longValue(),(String)row[1],row[2].toString(),
-                (BigDecimal)row[3],((java.time.LocalDateTime)row[4]).toInstant(java.time.ZoneOffset.UTC),
-                ((Number)row[5]).longValue())).toList();
+                (BigDecimal)row[3],(BigDecimal)row[4],(String)row[5],
+                ((BigDecimal)row[3]).setScale(2).toPlainString(),
+                row[4]==null?null:((BigDecimal)row[4]).setScale(2).toPlainString(),
+                ((java.time.LocalDateTime)row[6]).toInstant(java.time.ZoneOffset.UTC),
+                ((Number)row[7]).longValue())).toList();
     }
 
     @Transactional
@@ -485,11 +546,11 @@ public class TransactionService {
         java.util.Map<Long,BigDecimal> changes=new java.util.HashMap<>();
         BigDecimal direction=reverse?BigDecimal.ONE:BigDecimal.ONE.negate();
         if(txn.getSourceAccount()!=null)changes.merge(txn.getSourceAccount().getId(),
-                txn.getAmount().multiply(direction),BigDecimal::add);
+                txn.getAccountAmount().multiply(direction),BigDecimal::add);
         if(txn.getDestinationAccount()!=null)changes.merge(txn.getDestinationAccount().getId(),
-                txn.getAmount().multiply(direction.negate()),BigDecimal::add);
+                txn.getAccountAmount().multiply(direction.negate()),BigDecimal::add);
         for(Long id:changes.keySet().stream().sorted().toList()) {
-            Account account=lockAccount(id,userId);
+            Account account=lockAccount(id,userId,txn.getNativeAmount()!=null);
             BigDecimal balance=checkedBalance(account.getBalance().add(changes.get(id)));
             if(balance.signum()<0)throw new ResponseStatusException(HttpStatus.CONFLICT,
                     "Account balance would be negative");
@@ -521,6 +582,8 @@ public class TransactionService {
             throw new ResponseStatusException(HttpStatus.CONFLICT,"Transaction changed; refresh before editing");
         if(!"MANUAL".equals(txn.getPaymentSource()) || hasFinancialLinks(transactionId))
             throw new ResponseStatusException(HttpStatus.CONFLICT,"Linked transaction cannot change amount or accounts");
+        if(txn.getNativeAmount()!=null)
+            throw new ResponseStatusException(HttpStatus.CONFLICT,"Foreign entries need a dedicated conversion correction; use reviewed trash and a new entry");
         BigDecimal amount=request.amount();
         if(amount==null || amount.signum()<=0 || amount.scale()>2 || amount.precision()-amount.scale()>17)
             throw new ResponseStatusException(HttpStatus.BAD_REQUEST,"Invalid amount");

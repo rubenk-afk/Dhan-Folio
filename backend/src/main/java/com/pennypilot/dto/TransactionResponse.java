@@ -11,6 +11,10 @@ public class TransactionResponse {
     private final long revision;
     private final TransactionType type;
     private final BigDecimal amount;
+    private final BigDecimal nativeAmount;
+    private final String nativeCurrency;
+    private final BigDecimal ledgerPerNative;
+    private final java.time.LocalDate conversionDate;
     private final String description;
     private final Long sourceAccountId;
     private final Long destinationAccountId;
@@ -25,7 +29,8 @@ public class TransactionResponse {
     public TransactionResponse(
             Long id, long revision,
             TransactionType type,
-            BigDecimal amount,
+            BigDecimal amount, BigDecimal nativeAmount, String nativeCurrency,
+            BigDecimal ledgerPerNative, java.time.LocalDate conversionDate,
             String description,
             Long sourceAccountId,
             Long destinationAccountId,
@@ -36,6 +41,10 @@ public class TransactionResponse {
         this.revision = revision;
         this.type = type;
         this.amount = amount;
+        this.nativeAmount=nativeAmount;
+        this.nativeCurrency=nativeCurrency;
+        this.ledgerPerNative=ledgerPerNative;
+        this.conversionDate=conversionDate;
         this.description = description;
         this.sourceAccountId = sourceAccountId;
         this.destinationAccountId = destinationAccountId;
@@ -48,6 +57,11 @@ public class TransactionResponse {
     }
 
     public String getExactAmount() { return amount.toPlainString(); }
+    public String getExactNativeAmount(){return nativeAmount==null?null:nativeAmount.toPlainString();}
+    public BigDecimal getNativeAmount(){return nativeAmount;}
+    public String getNativeCurrency(){return nativeCurrency;}
+    public BigDecimal getLedgerPerNative(){return ledgerPerNative;}
+    public java.time.LocalDate getConversionDate(){return conversionDate;}
 
     public long getRevision() { return revision; }
     public Long getId() {
