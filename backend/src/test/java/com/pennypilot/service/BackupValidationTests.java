@@ -17,7 +17,7 @@ class BackupValidationTests {
     private static final String[] SECTIONS={"accounts","categories","transactions","refunds","budgets",
             "reconciliations","loans","loanEvents","savingsGoals","currencyTransfers","recurringPlans",
             "recurringOccurrences","friends","groups","groupMembers","sharedExpenses","sharedSplits",
-            "groupSettlements","upiReviews","receipts","statementPostedRows"};
+            "groupSettlements","upiReviews","receipts","statementPostedRows","valuationRates"};
     private Map<String,Object> fixture(){Map<String,Object> data=new LinkedHashMap<>();
         data.put("format","dhan-folio-user-export");data.put("version",4);
         data.put("profile",Map.of("email","demo@example.invalid"));data.put("exportedAt","2026-12-29T00:00:00Z");
@@ -37,12 +37,12 @@ class BackupValidationTests {
         }
         return result;
     }
-    @Test void validEmptySnapshotHasAllSections(){assertEquals(21,validate(fixture()).size());
-        var previous=fixture();previous.put("version",2);assertEquals(21,validate(previous).size());
+    @Test void validEmptySnapshotHasAllSections(){assertEquals(22,validate(fixture()).size());
+        var previous=fixture();previous.put("version",2);assertEquals(22,validate(previous).size());
         assertThrows(ResponseStatusException.class,()->restorable(coreWithVersion(2)));
         assertThrows(ResponseStatusException.class,()->restorable(coreWithVersion(3)));
         var legacy=fixture();legacy.put("version",1);legacy.remove("statementPostedRows");
-        assertEquals(21,validate(legacy).size());
+        assertEquals(22,validate(legacy).size());
         rows(legacy,"accounts").add(Map.of("id",1));
         assertThrows(ResponseStatusException.class,()->restorable(legacy));
     }
@@ -94,6 +94,24 @@ class BackupValidationTests {
         assertThrows(ResponseStatusException.class,()->restorable(impossibleDate));
         var unsupported=core();rows(unsupported,"friends").add(Map.of("id",10,"name","Fictional friend"));
         assertThrows(ResponseStatusException.class,()->restorable(unsupported));
+    }
+    @Test void manualValuationRatesRequireVersionSevenValidPairAndDate(){
+        var valid=core();valid.put("version",7);
+        rows(valid,"valuationRates").add(new LinkedHashMap<>(Map.of("id",60,"currency","USD",
+                "ledger_currency","INR","ledger_per_unit","83.123456789012",
+                "rate_date",java.time.LocalDate.now(ValuationRateService.ZONE).toString(),
+                "created_at",java.time.Instant.now().toString())));
+        assertDoesNotThrow(()->restorable(valid));
+        var old=copy(valid);old.put("version",6);
+        assertThrows(ResponseStatusException.class,()->restorable(old));
+        var wrongPair=copy(valid);rows(wrongPair,"valuationRates").get(0).put("ledger_currency","EUR");
+        assertThrows(ResponseStatusException.class,()->restorable(wrongPair));
+        var zero=copy(valid);rows(zero,"valuationRates").get(0).put("ledger_per_unit","0");
+        assertThrows(ResponseStatusException.class,()->restorable(zero));
+        var future=copy(valid);rows(future,"valuationRates").get(0).put("rate_date","2100-01-01");
+        assertThrows(ResponseStatusException.class,()->restorable(future));
+        var missing=copy(valid);missing.remove("valuationRates");
+        assertThrows(ResponseStatusException.class,()->restorable(missing));
     }
     private Map<String,Object> linked(){
         var data=core();rows(data,"accounts").get(0).put("balance","82.00");

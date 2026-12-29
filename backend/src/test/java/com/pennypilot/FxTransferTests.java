@@ -8,6 +8,7 @@ import jakarta.persistence.EntityManager;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.springframework.beans.factory.annotation.Autowired;
+import org.springframework.jdbc.core.simple.JdbcClient;
 import org.springframework.transaction.PlatformTransactionManager;
 import org.springframework.transaction.support.TransactionTemplate;
 import org.springframework.web.server.ResponseStatusException;
@@ -23,6 +24,7 @@ class FxTransferTests extends MySqlIntegrationTest {
     @Autowired AnalyticsService analytics;
     @Autowired AccountRepository accounts;
     @Autowired EntityManager em;
+    @Autowired JdbcClient jdbc;
     @Autowired PlatformTransactionManager tm;
     long user,other,inr,usd,foreign;
     @BeforeEach void setup(){new TransactionTemplate(tm).executeWithoutResult(s->{
@@ -50,6 +52,10 @@ class FxTransferTests extends MySqlIntegrationTest {
         var month=java.time.YearMonth.now(java.time.ZoneId.of("Asia/Kolkata"));
         var report=analytics.report(user,month.getYear(),month.getMonthValue());
         assertEquals("0.00",report.income());assertEquals("0.00",report.grossSpending());
+        assertEquals("3.50",fx.monthlyFees(user,month.getYear(),month.getMonthValue()).getFirst().amount());
+        assertEquals("INR",fx.monthlyFees(user,month.getYear(),month.getMonthValue()).getFirst().currency());
+        assertTrue(fx.monthlyFees(other,month.getYear(),month.getMonthValue()).isEmpty());
+        status(400,()->fx.monthlyFees(user,month.getYear(),13));
     }
     @Test void wrongRateAndForeignOrdinaryEntriesAndLoansFailClosed(){
         status(400,()->fx.create(user,new FxTransferService.Request(UUID.randomUUID(),inr,usd,
@@ -59,5 +65,18 @@ class FxTransferTests extends MySqlIntegrationTest {
         status(409,()->transactions.createTransaction(user,expense));
         status(409,()->loans.open(user,new LoanGoalService.OpenLoan(UUID.randomUUID(),usd,"LENT","Friend",new BigDecimal("1"))));
         amount("10",accounts.findById(usd).orElseThrow().getBalance());
+    }
+    @Test void feeSummaryUsesKolkataMonthBoundaryWithoutMixingCurrencies(){
+        long transfer=fx.create(user,new FxTransferService.Request(UUID.randomUUID(),inr,usd,
+                new BigDecimal("100"),new BigDecimal("1"),new BigDecimal("0.01"),new BigDecimal("2.00")));
+        var current=java.time.YearMonth.now(java.time.ZoneId.of("Asia/Kolkata"));
+        var previous=current.minusMonths(1);
+        var justBefore=current.atDay(1).atStartOfDay(java.time.ZoneId.of("Asia/Kolkata")).toInstant().minusSeconds(1);
+        jdbc.sql("UPDATE fx_transfers SET created_at=:date WHERE id=:id")
+                .param("date",java.time.LocalDateTime.ofInstant(justBefore,java.time.ZoneOffset.UTC))
+                .param("id",transfer).update();
+        assertTrue(fx.monthlyFees(user,current.getYear(),current.getMonthValue()).isEmpty());
+        assertEquals("2.00",fx.monthlyFees(user,previous.getYear(),previous.getMonthValue()).getFirst().amount());
+        assertTrue(fx.monthlyFees(other,previous.getYear(),previous.getMonthValue()).isEmpty());
     }
 }

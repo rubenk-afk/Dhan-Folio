@@ -169,7 +169,7 @@ class SecurityIntegrationTests extends MySqlIntegrationTest {
         var exported=call("GET","/api/privacy/export",bearer(token),null);
         assertEquals(200,exported.statusCode());assertTrue(exported.headers().firstValue("Content-Disposition").orElse("").contains("attachment"));
         assertEquals("no-store",exported.headers().firstValue("Cache-Control").orElse(""));
-        var data=body(exported);assertEquals(6,data.get("version").asInt());
+        var data=body(exported);assertEquals(7,data.get("version").asInt());
         assertEquals(owner.getEmail(),data.get("profile").get("email").asText());
         assertEquals(1,data.get("accounts").size());assertEquals(1,data.get("transactions").size());
         assertEquals(1,data.get("refunds").size());assertEquals(1,data.get("budgets").size());
@@ -265,6 +265,8 @@ class SecurityIntegrationTests extends MySqlIntegrationTest {
                 .param("user",owner.getId()).update();
         long foreignAccount=jdbc.sql("SELECT id FROM accounts WHERE user_id=:user AND currency='USD'")
                 .param("user",owner.getId()).query(Long.class).single();
+        jdbc.sql("INSERT INTO fx_valuation_rates(user_id,currency,ledger_currency,ledger_per_unit,rate_date,request_id,fingerprint,created_at) VALUES(:user,'USD','INR',83.123456789012,CURDATE(),:key,:fingerprint,UTC_TIMESTAMP(6))")
+                .param("user",owner.getId()).param("key",UUID.randomUUID().toString()).param("fingerprint","v".repeat(64)).update();
         jdbc.sql("INSERT INTO fx_transfers(user_id,source_account_id,destination_account_id,request_id,fingerprint,source_currency,destination_currency,source_amount,destination_amount,rate,source_fee,rate_source,created_at) VALUES(:user,:source,:destination,:key,:fingerprint,'INR','USD',20,10,0.5,1,'MANUAL',UTC_TIMESTAMP(6))")
                 .param("user",owner.getId()).param("source",account).param("destination",foreignAccount)
                 .param("key",UUID.randomUUID().toString()).param("fingerprint","d".repeat(64)).update();
@@ -302,6 +304,7 @@ class SecurityIntegrationTests extends MySqlIntegrationTest {
         jdbc.sql("DELETE FROM recurring_occurrences WHERE plan_id=:plan").param("plan",originalPlan).update();
         jdbc.sql("DELETE FROM recurring_plans WHERE user_id=:user").param("user",owner.getId()).update();
         jdbc.sql("DELETE FROM fx_transfers WHERE user_id=:user").param("user",owner.getId()).update();
+        jdbc.sql("DELETE FROM fx_valuation_rates WHERE user_id=:user").param("user",owner.getId()).update();
         jdbc.sql("DELETE FROM statement_posted_rows WHERE user_id=:user").param("user",owner.getId()).update();
         jdbc.sql("DELETE FROM receipt_attachments WHERE transaction_id=:transaction").param("transaction",original).update();
         jdbc.sql("DELETE FROM transactions WHERE user_id=:user").param("user",owner.getId()).update();
@@ -355,6 +358,8 @@ class SecurityIntegrationTests extends MySqlIntegrationTest {
         assertEquals(1,jdbc.sql("SELECT COUNT(*) FROM fx_transfers WHERE user_id=:user AND source_account_id=:source AND destination_account_id=:destination AND source_fee=1 AND rate=0.5")
                 .param("user",owner.getId()).param("source",restoredAccount).param("destination",restoredForeign)
                 .query(Integer.class).single());
+        assertEquals(1,jdbc.sql("SELECT COUNT(*) FROM fx_valuation_rates WHERE user_id=:user AND currency='USD' AND ledger_currency='INR' AND ledger_per_unit=83.123456789012")
+                .param("user",owner.getId()).query(Integer.class).single());
         assertEquals(1,jdbc.sql("SELECT COUNT(*) FROM recurring_occurrences o JOIN recurring_plans p ON p.id=o.plan_id WHERE p.user_id=:user AND p.source_id=:account AND o.action='SKIP'")
                 .param("user",owner.getId()).param("account",restoredAccount).query(Integer.class).single());
         long restoredTransaction=jdbc.sql("SELECT id FROM transactions WHERE user_id=:user")
@@ -565,6 +570,8 @@ class SecurityIntegrationTests extends MySqlIntegrationTest {
         jdbc.sql("INSERT INTO accounts(user_id,name,type,balance,opening_balance,currency,archived) VALUES(:user,'Foreign fixture','BANK',0,0,'USD',0)")
                 .param("user",user).update();
         long foreign=jdbc.sql("SELECT id FROM accounts WHERE user_id=:user AND currency='USD'").param("user",user).query(Long.class).single();
+        jdbc.sql("INSERT INTO fx_valuation_rates(user_id,currency,ledger_currency,ledger_per_unit,rate_date,request_id,fingerprint,created_at) VALUES(:user,'USD','INR',80,CURDATE(),:key,:fingerprint,UTC_TIMESTAMP(6))")
+                .param("user",user).param("key",UUID.randomUUID().toString()).param("fingerprint","4".repeat(64)).update();
         jdbc.sql("INSERT INTO fx_transfers(user_id,source_account_id,destination_account_id,request_id,fingerprint,source_currency,destination_currency,source_amount,destination_amount,rate,source_fee,created_at) VALUES(:user,:source,:destination,:key,:fingerprint,'INR','USD',2,1,0.5,0,UTC_TIMESTAMP(6))")
                 .param("user",user).param("source",account).param("destination",foreign).param("key",UUID.randomUUID().toString())
                 .param("fingerprint","0".repeat(64)).update();
@@ -598,6 +605,7 @@ class SecurityIntegrationTests extends MySqlIntegrationTest {
         assertEquals(1,preview.get("counts").get("upiReviews").asInt());
         assertEquals(3,preview.get("counts").get("loanEvents").asInt());
         assertEquals(1,preview.get("counts").get("postedStatementRows").asInt());
+        assertEquals(1,preview.get("counts").get("valuationRates").asInt());
         String key=preview.get("previewToken").asText();
         assertEquals(400,call("POST","/api/privacy/deletion/confirm",bearer(token),
                 json.writeValueAsString(Map.of("previewToken",key,"confirmation","NO"))).statusCode());
@@ -611,6 +619,7 @@ class SecurityIntegrationTests extends MySqlIntegrationTest {
         assertEquals(204,call("POST","/api/privacy/deletion/confirm",bearer(token),input).statusCode());
         assertEquals(0,jdbc.sql("SELECT COUNT(*) FROM users WHERE id=:user").param("user",user).query(Integer.class).single());
         assertEquals(0,jdbc.sql("SELECT COUNT(*) FROM accounts WHERE user_id=:user").param("user",user).query(Integer.class).single());
+        assertEquals(0,jdbc.sql("SELECT COUNT(*) FROM fx_valuation_rates WHERE user_id=:user").param("user",user).query(Integer.class).single());
         assertEquals(0,jdbc.sql("SELECT COUNT(*) FROM auth_sessions WHERE user_id=:user").param("user",user).query(Integer.class).single());
         assertEquals(401,call("GET","/api/auth/me",bearer(token),null).statusCode());
         assertEquals(200,call("GET","/api/auth/me",bearer(otherToken),null).statusCode());

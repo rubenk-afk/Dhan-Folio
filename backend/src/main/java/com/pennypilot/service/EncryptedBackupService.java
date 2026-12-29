@@ -32,7 +32,7 @@ public class EncryptedBackupService {
     private static final String[] SECTIONS={"accounts","categories","transactions","refunds","budgets",
             "reconciliations","loans","loanEvents","savingsGoals","currencyTransfers","recurringPlans",
             "recurringOccurrences","friends","groups","groupMembers","sharedExpenses","sharedSplits",
-            "groupSettlements","upiReviews","receipts","statementPostedRows"};
+            "groupSettlements","upiReviews","receipts","statementPostedRows","valuationRates"};
     private static final Map<String,Map<String,String>> LINKS=Map.ofEntries(
             Map.entry("transactions",Map.of("category_id","categories","source_account_id","accounts","destination_account_id","accounts")),
             Map.entry("refunds",Map.of("original_transaction_id","transactions","account_id","accounts")),
@@ -136,7 +136,7 @@ public class EncryptedBackupService {
         if(root==null || !root.isObject() || !"dhan-folio-user-export".equals(root.path("format").asText()) ||
                 (root.path("version").asInt()!=1 && root.path("version").asInt()!=2 &&
                         root.path("version").asInt()!=3 && root.path("version").asInt()!=4 &&
-                        root.path("version").asInt()!=5 && root.path("version").asInt()!=6) ||
+                        root.path("version").asInt()!=5 && root.path("version").asInt()!=6 && root.path("version").asInt()!=7) ||
                 !root.path("profile").isObject() ||
                 root.path("profile").path("email").asText().isBlank() || root.path("exportedAt").asText().isBlank())throw bad();
         try{Instant.parse(root.path("exportedAt").asText());}catch(Exception invalid){throw bad();}
@@ -144,6 +144,10 @@ public class EncryptedBackupService {
         int version=root.path("version").asInt();
         for(String section:SECTIONS){JsonNode rows=root.path(section);
             if(version==1 && "statementPostedRows".equals(section) && rows.isMissingNode()){counts.put(section,0);ids.put(section,Set.of());continue;}
+            if(version<7 && "valuationRates".equals(section)){
+                if(!rows.isMissingNode() && !rows.isEmpty())throw bad();
+                counts.put(section,0);ids.put(section,Set.of());continue;
+            }
             if(!rows.isArray())throw bad();
             Set<Long> found=new LinkedHashSet<>();
             Set<String> occurrenceKeys=new LinkedHashSet<>();

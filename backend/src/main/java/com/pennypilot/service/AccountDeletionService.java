@@ -23,7 +23,7 @@ import java.util.UUID;
 public class AccountDeletionService {
     public static final String CONFIRMATION="DELETE MY DHAN FOLIO DATA";
     private static final String[] SECTIONS={"accounts","categories","transactions","refunds","budgets",
-            "reconciliations","loans","loanEvents","savingsGoals","currencyTransfers","recurringPlans",
+            "reconciliations","loans","loanEvents","savingsGoals","currencyTransfers","valuationRates","recurringPlans",
             "recurringOccurrences","friends","groups","groupMembers","sharedExpenses","sharedSplits",
             "groupSettlements","upiReviews","receipts"};
     // Children precede parents. Every statement is owner-scoped; restrictive FKs fail the whole transaction.
@@ -44,6 +44,7 @@ public class AccountDeletionService {
             "DELETE FROM loans WHERE user_id=:user",
             "DELETE FROM savings_goals WHERE user_id=:user",
             "DELETE FROM fx_transfers WHERE user_id=:user",
+            "DELETE FROM fx_valuation_rates WHERE user_id=:user",
             "DELETE FROM account_reconciliations WHERE account_id IN (SELECT id FROM accounts WHERE user_id=:user)",
             "DELETE FROM recurring_plans WHERE user_id=:user",
             "DELETE FROM transactions WHERE user_id=:user",

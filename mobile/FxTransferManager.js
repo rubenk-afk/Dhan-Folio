@@ -7,9 +7,13 @@ import {randomUUID} from 'expo-crypto';
 
 export default function FxTransferManager({token,hidden,run,busy,close}){
   const {s}=useTheme();
-  const [accounts,setAccounts]=useState([]),[history,setHistory]=useState([]),[draft,setDraft]=useState(null),[confirm,setConfirm]=useState(false);
-  async function load(){const [a,h]=await Promise.all([request('accounts',token),request('fx/transfers',token)]);
-    setAccounts(a.filter(x=>x.type!=='CREDIT_CARD'));setHistory(h);setDraft(null);setConfirm(false);}
+  const [accounts,setAccounts]=useState([]),[history,setHistory]=useState([]),[fees,setFees]=useState([]),[draft,setDraft]=useState(null),[confirm,setConfirm]=useState(false);
+  async function load(){
+    const today=new Date();const parts=Intl.DateTimeFormat('en-GB',{timeZone:'Asia/Kolkata',year:'numeric',month:'2-digit'}).formatToParts(today);
+    const value=type=>parts.find(part=>part.type===type).value;
+    const monthPath='fx/transfers/fees?year='+value('year')+'&month='+Number(value('month'));
+    const [a,h,f]=await Promise.all([request('accounts',token),request('fx/transfers',token),request(monthPath,token)]);
+    setAccounts(a.filter(x=>x.type!=='CREDIT_CARD'));setHistory(h);setFees(f);setDraft(null);setConfirm(false);}
   useEffect(()=>{run(load);},[]);
   const action=(label,go,disabled=false)=><Button label={label} style={s.link} disabled={busy||disabled} onPress={go}><Text style={s.linkText}>{label}</Text></Button>;
   function open(){setDraft({requestId:randomUUID(),sourceAccountId:accounts[0]?.id,destinationAccountId:accounts[1]?.id,
@@ -38,6 +42,10 @@ export default function FxTransferManager({token,hidden,run,busy,close}){
       {action('Cancel',()=>setDraft(null))}
     </>:<>
       {action('Record currency transfer',open,accounts.length<2)}
+      <Text style={s.section}>Transfer fees · this month</Text>
+      <Text style={s.muted}>Actual source-account fees, grouped by their original currency. They are already deducted from account balances and are not added to spending categories.</Text>
+      {fees.length===0&&<Text style={s.muted}>No recorded transfer fees this month.</Text>}
+      {fees.map(f=><Text key={f.currency} style={s.muted}>{f.currency} · {hidden?'••••':f.amount}</Text>)}
       {history.map(t=><View key={t.id} style={s.item}><Text style={s.title}>{t.sourceCurrency} → {t.destinationCurrency}</Text>
         <Text style={s.muted}>{hidden?'••••':t.sourceAmount+' '+t.sourceCurrency+' → '+t.destinationAmount+' '+t.destinationCurrency}</Text>
         <Text style={s.muted}>Manual rate {t.rate} · source fee {hidden?'••••':t.sourceFee+' '+t.sourceCurrency}</Text></View>)}

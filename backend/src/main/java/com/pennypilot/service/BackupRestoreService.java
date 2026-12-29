@@ -34,11 +34,11 @@ public class BackupRestoreService {
     private static final Set<String> SUPPORTED=Set.of("accounts","categories","transactions","refunds","budgets",
             "reconciliations","loans","loanEvents","savingsGoals","currencyTransfers","recurringPlans",
             "recurringOccurrences","friends","groups","groupMembers","sharedExpenses","sharedSplits",
-            "groupSettlements","upiReviews","receipts","statementPostedRows");
+            "groupSettlements","upiReviews","receipts","statementPostedRows","valuationRates");
     private static final String[] SECTIONS={"accounts","categories","transactions","refunds","budgets",
             "reconciliations","loans","loanEvents","savingsGoals","currencyTransfers","recurringPlans",
             "recurringOccurrences","friends","groups","groupMembers","sharedExpenses","sharedSplits",
-            "groupSettlements","upiReviews","receipts","statementPostedRows"};
+            "groupSettlements","upiReviews","receipts","statementPostedRows","valuationRates"};
     private static final Set<String> CURRENCIES=Set.of("INR","USD","EUR","GBP","AED");
     private static final Map<String,Set<String>> RESTORED_FIELDS=Map.ofEntries(
             Map.entry("accounts",Set.of("id","name","type","archived","balance","opening_balance","currency","provider","created_at")),
@@ -54,6 +54,7 @@ public class BackupRestoreService {
             Map.entry("savingsGoals",Set.of("id","account_id","name","target_amount","archived","created_at")),
             Map.entry("currencyTransfers",Set.of("id","source_account_id","destination_account_id","source_currency",
                     "destination_currency","source_amount","destination_amount","rate","source_fee","rate_source","created_at")),
+            Map.entry("valuationRates",Set.of("id","currency","ledger_currency","ledger_per_unit","rate_date","created_at")),
             Map.entry("recurringPlans",Set.of("id","title","type","amount","source_id","destination_id","category_id",
                     "first_date","next_date","frequency","reminder_days","auto_post","paused","last_error")),
             Map.entry("recurringOccurrences",Set.of("plan_id","due_date","action","transaction_id")),
@@ -129,8 +130,9 @@ public class BackupRestoreService {
             return number.setScale(2);
         }catch(NumberFormatException bad){throw invalid("Invalid backup amount: "+field);}
     }
-    private static BigDecimal rate(JsonNode row){
-        String raw=string(row,"rate",32,false);
+    private static BigDecimal rate(JsonNode row){return rate(row,"rate");}
+    private static BigDecimal rate(JsonNode row,String field){
+        String raw=string(row,field,32,false);
         try{BigDecimal value=new BigDecimal(raw);
             if(value.signum()<=0 || value.scale()>12 || value.scale()<0 || value.precision()-value.scale()>12)
                 throw invalid("Invalid backup FX rate");
@@ -168,7 +170,7 @@ public class BackupRestoreService {
     static void validateRestorable(JsonNode root){
         EncryptedBackupService.validate(root);
         int version=root.path("version").asInt();
-        if(version!=4 && version!=5 && version!=6)throw conflict("This older backup has incomplete duplicate or timestamp history; create a fresh backup before restoring");
+        if(version!=4 && version!=5 && version!=6 && version!=7)throw conflict("This older backup has incomplete duplicate or timestamp history; create a fresh backup before restoring");
         Set<String> rootFields=new HashSet<>(Set.of("format","version","exportedAt","profile"));
         rootFields.addAll(Set.of(SECTIONS));
         if(!rootFields.containsAll(root.propertyNames()))throw conflict("Backup has fields this restore version does not understand");
@@ -267,12 +269,12 @@ public class BackupRestoreService {
                 throw invalid("Invalid loan event account");
             long eventId=id(row,"id");
             String kind=string(row,"kind",8,false);
-            oneOf(kind,"loan event kind",version==6?Set.of("OPEN","REPAY","INTEREST","REVERSAL"):Set.of("OPEN","REPAY","INTEREST"));
+            oneOf(kind,"loan event kind",version>=6?Set.of("OPEN","REPAY","INTEREST","REVERSAL"):Set.of("OPEN","REPAY","INTEREST"));
             BigDecimal value=amount(row,"amount",true),delta=signedAmount(row,"account_delta");
             amount(row,"balance_after",false);
             LocalDateTime eventTime=time(row,"created_at",false);
             if(eventTime.isBefore(time(parent,"created_at",false)))throw invalid("Loan event predates its loan");
-            if(version==6 && !row.has("reverses_event_id"))throw invalid("Missing loan reversal reference field");
+            if(version>=6 && !row.has("reverses_event_id"))throw invalid("Missing loan reversal reference field");
             JsonNode reversalRef=row.path("reverses_event_id");
             if("REVERSAL".equals(kind)){
                 long targetId=id(row,"reverses_event_id");JsonNode target=loanEvents.get(targetId);
@@ -324,6 +326,15 @@ public class BackupRestoreService {
             if(debit.multiply(fxRate).setScale(2,RoundingMode.HALF_UP).compareTo(credit)!=0 ||
                     !"MANUAL".equals(string(row,"rate_source",16,false)))throw invalid("Currency transfer rate or source differs");
             time(row,"created_at",false);add(totals,source,debit.add(fee).negate());add(totals,destination,credit);
+        }
+        for(JsonNode row:root.path("valuationRates")){
+            String foreign=string(row,"currency",3,false),quoted=string(row,"ledger_currency",3,false);
+            if(!CURRENCIES.contains(foreign) || foreign.equals(currency) || !currency.equals(quoted))
+                throw invalid("Invalid valuation currency pair");
+            rate(row,"ledger_per_unit");
+            LocalDate rateDate=date(row,"rate_date",false).toLocalDate();
+            if(rateDate.isAfter(LocalDate.now(ValuationRateService.ZONE)))throw invalid("Future valuation rate date");
+            time(row,"created_at",false);
         }
         Map<Long,JsonNode> plans=new HashMap<>();
         for(JsonNode row:root.path("recurringPlans")){
@@ -443,7 +454,7 @@ public class BackupRestoreService {
                     from!=null && !memberships.contains(group+"|"+from) ||
                     to!=null && !memberships.contains(group+"|"+to))throw invalid("Invalid settlement participants");
             BigDecimal value=amount(row,"amount",true);string(row,"note",255,true);
-            if(version==5 && !row.has("linked_transaction_id"))throw invalid("Missing settlement cash match field");
+            if(version>=5 && !row.has("linked_transaction_id"))throw invalid("Missing settlement cash match field");
             Long linked=optionalId(row,"linked_transaction_id");
             if(linked!=null){
                 JsonNode entry=transactions.get(linked);
@@ -670,6 +681,13 @@ public class BackupRestoreService {
                 .param("debit",amount(row,"source_amount",true)).param("credit",amount(row,"destination_amount",true))
                 .param("rate",rate(row)).param("fee",amount(row,"source_fee",false))
                 .param("rateSource",string(row,"rate_source",16,false)).param("created",time(row,"created_at",false)).update();
+        for(JsonNode row:snapshot.path("valuationRates"))jdbc.sql("INSERT INTO fx_valuation_rates(user_id,currency,ledger_currency,ledger_per_unit,rate_date,request_id,fingerprint,created_at) "+
+                "VALUES(:user,:currency,:ledger,:rate,:date,:key,:fingerprint,:created)")
+                .param("user",user).param("currency",string(row,"currency",3,false))
+                .param("ledger",string(row,"ledger_currency",3,false)).param("rate",rate(row,"ledger_per_unit"))
+                .param("date",date(row,"rate_date",false))
+                .param("key",UUID.nameUUIDFromBytes(("restore-valuation|"+user+"|"+id(row,"id")).getBytes(StandardCharsets.UTF_8)).toString())
+                .param("fingerprint",hash(json.writeValueAsString(row))).param("created",time(row,"created_at",false)).update();
         Map<Long,Long> plans=new HashMap<>();
         for(JsonNode row:snapshot.path("recurringPlans")){
             jdbc.sql("INSERT INTO recurring_plans(user_id,client_id,fingerprint,title,type,amount,source_id,destination_id,category_id,first_date,next_date,frequency,reminder_days,auto_post,paused,last_error) "+

@@ -22,6 +22,7 @@ import MonthlyReport from './MonthlyReport';
 import StatementReview from './StatementReview';
 import LoanGoalManager from './LoanGoalManager';
 import FxTransferManager from './FxTransferManager';
+import ValuationRates from './ValuationRates';
 import BudgetManager from './BudgetManager';
 import LedgerManager from './LedgerManager';
 import ProfileForm from './ProfileForm';
@@ -74,7 +75,7 @@ function Choices({label, options, selected, onChange, disabled}) {
   </>;
 }
 
-function Home({currency,data, hidden, hide, start, busy,viewActivity}) {
+function Home({currency,data, hidden, hide, start, busy,viewActivity,manageRates}) {
   const {s,ink,muted,cream,green,serif,row,spread,palette,onCard,mode:appearanceMode}=useTheme();
   const actions={
     EXPENSE:['Expense','arrow-up-right',palette.expenseBackground,palette.danger],
@@ -89,12 +90,14 @@ function Home({currency,data, hidden, hide, start, busy,viewActivity}) {
         {Array.from({length:9},(_,i)=><View key={i} style={[s.orbit,{width:150+i*18,height:150+i*18,right:-80-i*7,top:-85-i*9}]}/>)}
       </View>
       <View style={spread}>
-        <Text style={s.balanceLabel}>{data.total===null?'Balances by currency':'Total balance · '+currency}</Text>
+        <Text style={s.balanceLabel}>{data.total===null?'Balances by currency':data.estimated?'Estimated value · '+currency:'Total balance · '+currency}</Text>
         <Button label={hidden?'Show amounts':'Hide amounts'} style={s.mini} onPress={()=>hide(!hidden)}>
           <Feather name={hidden?'eye-off':'eye'} size={18} color={onCard}/>
         </Button>
       </View>
       <Text numberOfLines={1} adjustsFontSizeToFit style={s.balance}>{money(data.total)}</Text>
+      {data.total===null&&data.accounts.some(a=>a.currency!==currency)&&
+        <Text style={s.balanceLabel}>Add or refresh manual rates to see an estimate.</Text>}
       <View style={[row,{gap:8, borderTopWidth:1,borderColor:'#735443',paddingTop:15}]}>
         <Feather name="layers" size={15} color="#ebd6c2"/>
         <Text style={s.balanceLabel}>{data.accounts.length} active {data.accounts.length===1?'account':'accounts'}</Text>
@@ -113,13 +116,20 @@ function Home({currency,data, hidden, hide, start, busy,viewActivity}) {
         <Feather name="plus" size={16} color={ink}/><Text style={s.linkText}>Add account</Text>
       </Button>
     </View>
+    {data.accounts.some(a=>a.currency!==currency)&&<Button label="Manage valuation rates" style={s.link} disabled={busy} onPress={manageRates}>
+      <Text style={s.linkText}>Manage manual valuation rates</Text></Button>}
     {data.accounts.length<2 && <Text style={s.muted}>{data.accounts.length===0?
       'Add your first account to record income and expenses.':'Add another account to record a transfer.'}</Text>}
     {data.accounts.map(a=>
       <View key={a.id} style={[row,s.item,{gap:12}]}>
         <View style={s.circle}><Feather name={icons[a.type]} size={17} color={ink}/></View>
         <View style={{flex:1}}><Text style={s.title}>{a.name}</Text>
-          {a.name!==types[a.type] && <Text style={s.muted}>{types[a.type]}</Text>}</View>
+          {a.name!==types[a.type] && <Text style={s.muted}>{types[a.type]}</Text>}
+          {a.valuationStatus==='CURRENT'&&<Text style={s.muted}>{hidden?'Estimated value hidden':
+            '≈ '+money(a.ledgerValue,currency)+' · 1 '+a.currency+' = '+a.valuationRate+' '+currency} · rate dated {a.rateDate} · recorded {a.rateRecordedAt?.slice(0,16)} UTC</Text>}
+          {a.valuationStatus==='MISSING'&&<Text style={s.muted}>No manual {a.currency} rate · estimate unavailable</Text>}
+          {a.valuationStatus==='STALE'&&<Text style={s.muted}>Rate dated {a.rateDate} is over seven days old · estimate unavailable</Text>}
+        </View>
         <Text style={[s.title,{maxWidth:'63%'}]}>{money(a.balance,a.currency||currency)}</Text>
       </View>)}
     <View style={[spread,{marginTop:24,marginBottom:8}]}>
@@ -478,6 +488,7 @@ export default function Connected({practice}) {
         <Text style={s.muted}>Ledger currency · {currency}</Text>
         <Button label="Personal details and security" style={s.primary} disabled={busy} onPress={()=>setEditing(true)}><Text style={s.primaryText}>Personal details and security</Text></Button>
         <Button label="Manage accounts" style={s.link} disabled={busy} onPress={()=>openSection('Accounts')}><Text style={s.linkText}>Accounts</Text></Button>
+        <Button label="Manual valuation rates" style={s.link} disabled={busy} onPress={()=>setManagement('Rates')}><Text style={s.linkText}>Manual valuation rates</Text></Button>
         <Button label="Compare statement CSV" style={s.link} disabled={busy} onPress={()=>openSection('Statement')}><Text style={s.linkText}>Compare statement CSV</Text></Button>
         <Button label="Add account" style={s.link} disabled={busy} onPress={()=>start('ACCOUNT')}><Text style={s.linkText}>Add account</Text></Button>
         <Button label="Manage categories" style={s.link} disabled={busy} onPress={()=>openSection('Budgets')}><Text style={s.linkText}>Categories and budgets</Text></Button>
@@ -497,7 +508,7 @@ export default function Connected({practice}) {
         <Button label="Categories and budgets" style={s.link} disabled={busy} onPress={()=>setManagement('Budgets')}><Text style={s.linkText}>Categories and budgets</Text></Button>
         <Button label="Shared expenses" style={s.link} disabled={busy} onPress={()=>setManagement('Groups')}><Text style={s.linkText}>Shared expenses</Text></Button>
         <Button label="Loans and savings goals" style={s.link} disabled={busy} onPress={()=>setManagement('Loans')}><Text style={s.linkText}>Loans and savings goals</Text></Button>
-      </> : management==='Recurring' ? <RecurringPlans {...{token,currency,hidden,run,busy}} owner={profile.id} onUpdate={setPlans} close={()=>run(leaveSection)}/> : management==='UPI' ? <UpiReview {...{token,currency,run,busy}} close={()=>run(leaveSection)} backLabel={tab==='Activity'?'Back to Home':'Back to '+tab}/> : management==='Groups' ? <GroupBook {...{token,currency,hidden,run,busy}} close={()=>run(leaveSection)} backLabel={tab==='Activity'?'Back to Home':'Back to '+tab}/> : management==='Statement' ? <StatementReview {...{token,run,busy,hidden}} close={()=>run(leaveSection)}/> : management==='FX' ? <FxTransferManager {...{token,hidden,run,busy}} close={()=>run(leaveSection)}/> : management==='Loans' ? <LoanGoalManager {...{token,currency,hidden,run,busy}} close={()=>run(leaveSection)}/> : management==='Report' ? <MonthlyReport {...{token,currency,hidden,run,busy}} close={()=>run(leaveSection)} backLabel={tab==='Activity'?'Back to Home':'Back to '+tab}/> : management==='Budgets' ? <BudgetManager {...{token,currency,hidden,run,busy}} close={()=>run(leaveSection)} backLabel={tab==='Activity'?'Back to Home':'Back to '+tab}/> : management ? <LedgerManager key={management} initial={management} {...{token,currency,hidden,run,busy}}
+      </> : management==='Recurring' ? <RecurringPlans {...{token,currency,hidden,run,busy}} owner={profile.id} onUpdate={setPlans} close={()=>run(leaveSection)}/> : management==='UPI' ? <UpiReview {...{token,currency,run,busy}} close={()=>run(leaveSection)} backLabel={tab==='Activity'?'Back to Home':'Back to '+tab}/> : management==='Groups' ? <GroupBook {...{token,currency,hidden,run,busy}} close={()=>run(leaveSection)} backLabel={tab==='Activity'?'Back to Home':'Back to '+tab}/> : management==='Statement' ? <StatementReview {...{token,run,busy,hidden}} close={()=>run(leaveSection)}/> : management==='FX' ? <FxTransferManager {...{token,hidden,run,busy}} close={()=>run(leaveSection)}/> : management==='Rates' ? <ValuationRates {...{token,currency,hidden,run,busy}} close={()=>run(leaveSection)}/> : management==='Loans' ? <LoanGoalManager {...{token,currency,hidden,run,busy}} close={()=>run(leaveSection)}/> : management==='Report' ? <MonthlyReport {...{token,currency,hidden,run,busy}} close={()=>run(leaveSection)} backLabel={tab==='Activity'?'Back to Home':'Back to '+tab}/> : management==='Budgets' ? <BudgetManager {...{token,currency,hidden,run,busy}} close={()=>run(leaveSection)} backLabel={tab==='Activity'?'Back to Home':'Back to '+tab}/> : management ? <LedgerManager key={management} initial={management} {...{token,currency,hidden,run,busy}}
         offlineLedger={offlineLesson?offline:null} offlineCache={offlineLesson?cache:null}
         onOfflineChange={displayCache} refreshOffline={offlineLesson?syncOffline:null}
         close={()=>run(leaveSection)} backLabel={tab==='Activity'?'Back to Home':'Back to '+tab}/> : data ? <>
@@ -506,7 +517,7 @@ export default function Connected({practice}) {
         {linked && <Text style={{color:green}}>Linked. Next time, sign in with an email code.</Text>}
         {!fiveTabs && <View>{['Accounts','Transactions','Budgets','Report','Groups'].map(section=>
           <Button key={section} label={section} disabled={busy} style={s.link} onPress={()=>openSection(section)}><Text style={s.linkText}>{section}</Text></Button>)}</View>}
-        <Home {...{currency,data,hidden,hide,start,busy}} viewActivity={()=>chooseTab('Activity')}/>
+        <Home {...{currency,data,hidden,hide,start,busy}} viewActivity={()=>chooseTab('Activity')} manageRates={()=>setManagement('Rates')}/>
       </> :
         <Button label="Reload dashboard" style={s.primary} disabled={busy} onPress={()=>run(refreshDashboard)}>
           <Text style={s.primaryText}>{busy?'Loading…':'Reload dashboard'}</Text>

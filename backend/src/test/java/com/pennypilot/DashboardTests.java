@@ -7,6 +7,8 @@ import com.pennypilot.repository.AccountRepository;
 import com.pennypilot.repository.UserRepository;
 import com.pennypilot.security.JwtService;
 import java.math.BigDecimal;
+import java.time.LocalDate;
+import java.time.ZoneId;
 import java.net.URI;
 import java.net.http.*;
 import java.util.UUID;
@@ -94,5 +96,59 @@ class DashboardTests extends MySqlIntegrationTest {
                     .method("OPTIONS", HttpRequest.BodyPublishers.noBody()));
             assertEquals(origin.startsWith("http:") ? 200 : 403, result.statusCode());
         }
+    }
+    @Test void valuationNeedsEveryCurrentManualRateAndKeepsNativeBalances() throws Exception {
+        var owner=user();var other=user();
+        var auth="Bearer "+jwt.generateToken(owner.getId());
+        var foreignAuth="Bearer "+jwt.generateToken(other.getId());
+        account(owner,"Bank","100",false);
+        Account usd=new Account();usd.setUser(owner);usd.setType(AccountType.BANK);usd.setName("Foreign USD");
+        usd.setCurrency("USD");usd.setBalance(new BigDecimal("1.01"));accounts.save(usd);
+        Account aed=new Account();aed.setUser(owner);aed.setType(AccountType.BANK);aed.setName("Foreign AED");
+        aed.setCurrency("AED");aed.setBalance(new BigDecimal("2.00"));accounts.save(aed);
+        var before=snapshot(auth);assertTrue(before.get("total").isNull());
+        assertEquals("MISSING",before.get("accounts").get(2).get("valuationStatus").asText());
+        LocalDate today=LocalDate.now(ZoneId.of("Asia/Kolkata"));
+        UUID oldKey=UUID.randomUUID();
+        String old=json.writeValueAsString(java.util.Map.of("requestId",oldKey,"currency","USD",
+                "rateDate",today.minusDays(8).toString(),"ledgerPerUnit","80.00"));
+        assertEquals(200,send(request("fx/valuation-rates").header("Authorization",auth)
+                .header("Content-Type","application/json").POST(HttpRequest.BodyPublishers.ofString(old))).statusCode());
+        var stale=snapshot(auth);assertTrue(stale.get("total").isNull());
+        assertEquals("STALE",stale.get("accounts").get(2).get("valuationStatus").asText());
+        UUID usdKey=UUID.randomUUID();
+        String usdRate=json.writeValueAsString(java.util.Map.of("requestId",usdKey,"currency","USD",
+                "rateDate",today.toString(),"ledgerPerUnit","83.123456789012"));
+        var usdPost=send(request("fx/valuation-rates").header("Authorization",auth)
+                .header("Content-Type","application/json").POST(HttpRequest.BodyPublishers.ofString(usdRate)));
+        assertEquals(200,usdPost.statusCode(),usdPost.body());
+        assertEquals(usdPost.body(),send(request("fx/valuation-rates").header("Authorization",auth)
+                .header("Content-Type","application/json").POST(HttpRequest.BodyPublishers.ofString(usdRate))).body());
+        assertTrue(snapshot(auth).get("total").isNull()); // AED still has no rate.
+        String aedRate=json.writeValueAsString(java.util.Map.of("requestId",UUID.randomUUID(),"currency","AED",
+                "rateDate",today.toString(),"ledgerPerUnit","20.00"));
+        assertEquals(200,send(request("fx/valuation-rates").header("Authorization",auth)
+                .header("Content-Type","application/json").POST(HttpRequest.BodyPublishers.ofString(aedRate))).statusCode());
+        var complete=snapshot(auth);assertEquals("223.95",complete.get("total").asText());
+        assertTrue(complete.get("estimated").asBoolean());assertEquals("INR",complete.get("ledgerCurrency").asText());
+        assertEquals("1.01",complete.get("accounts").get(2).get("balance").asText());
+        assertEquals("83.95",complete.get("accounts").get(2).get("ledgerValue").asText());
+        assertEquals(today.toString(),complete.get("accounts").get(2).get("rateDate").asText());
+        String corrected=json.writeValueAsString(java.util.Map.of("requestId",UUID.randomUUID(),"currency","USD",
+                "rateDate",today.toString(),"ledgerPerUnit","90.00"));
+        assertEquals(200,send(request("fx/valuation-rates").header("Authorization",auth)
+                .header("Content-Type","application/json").POST(HttpRequest.BodyPublishers.ofString(corrected))).statusCode());
+        assertEquals("230.90",snapshot(auth).get("total").asText());
+        assertEquals("1.01",snapshot(auth).get("accounts").get(2).get("balance").asText());
+        assertEquals("0.00",snapshot(foreignAuth).get("total").asText());
+        assertEquals("[]",send(request("fx/valuation-rates").header("Authorization",foreignAuth)).body());
+        String different=json.writeValueAsString(java.util.Map.of("requestId",usdKey,"currency","USD",
+                "rateDate",today.toString(),"ledgerPerUnit","90.00"));
+        assertEquals(409,send(request("fx/valuation-rates").header("Authorization",auth)
+                .header("Content-Type","application/json").POST(HttpRequest.BodyPublishers.ofString(different))).statusCode());
+        String future=json.writeValueAsString(java.util.Map.of("requestId",UUID.randomUUID(),"currency","USD",
+                "rateDate",today.plusDays(1).toString(),"ledgerPerUnit","90.00"));
+        assertEquals(400,send(request("fx/valuation-rates").header("Authorization",auth)
+                .header("Content-Type","application/json").POST(HttpRequest.BodyPublishers.ofString(future))).statusCode());
     }
 }

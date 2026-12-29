@@ -11,6 +11,8 @@ import java.math.BigDecimal;
 import java.math.RoundingMode;
 import java.time.Instant;
 import java.time.LocalDateTime;
+import java.time.YearMonth;
+import java.time.ZoneId;
 import java.time.ZoneOffset;
 import java.util.List;
 import java.util.UUID;
@@ -25,6 +27,7 @@ public class FxTransferService {
     public record Transfer(long id,long sourceAccountId,long destinationAccountId,String sourceCurrency,
                            String destinationCurrency,String sourceAmount,String destinationAmount,String rate,
                            String sourceFee,String rateSource,Instant createdAt) {}
+    public record FeeTotal(String currency,String amount){}
     private record Account(long id,String currency,BigDecimal balance,String type,boolean archived) {}
     private static ResponseStatusException bad(String text){return new ResponseStatusException(HttpStatus.BAD_REQUEST,text);}
     private static ResponseStatusException conflict(String text){return new ResponseStatusException(HttpStatus.CONFLICT,text);}
@@ -89,5 +92,19 @@ public class FxTransferService {
                 """).param("user",user).query((r,n)->new Transfer(r.getLong(1),r.getLong(2),r.getLong(3),r.getString(4),r.getString(5),
                 r.getBigDecimal(6).toPlainString(),r.getBigDecimal(7).toPlainString(),r.getBigDecimal(8).toPlainString(),
                 r.getBigDecimal(9).toPlainString(),r.getString(10),r.getObject(11,LocalDateTime.class).toInstant(ZoneOffset.UTC))).list();
+    }
+    @Transactional(readOnly=true)
+    public List<FeeTotal> monthlyFees(long user,int year,int month){
+        YearMonth period;
+        try{period=YearMonth.of(year,month);}catch(Exception invalid){throw bad("Choose a valid fee month");}
+        if(year<2000 || year>2100)throw bad("Choose a fee month between 2000 and 2100");
+        var zone=ZoneId.of("Asia/Kolkata");
+        LocalDateTime start=LocalDateTime.ofInstant(period.atDay(1).atStartOfDay(zone).toInstant(),ZoneOffset.UTC);
+        LocalDateTime end=LocalDateTime.ofInstant(period.plusMonths(1).atDay(1).atStartOfDay(zone).toInstant(),ZoneOffset.UTC);
+        return jdbc.sql("SELECT source_currency,SUM(source_fee) FROM fx_transfers "+
+                "WHERE user_id=:user AND created_at>=:start AND created_at<:end "+
+                "GROUP BY source_currency HAVING SUM(source_fee)>0 ORDER BY source_currency")
+                .param("user",user).param("start",start).param("end",end)
+                .query((r,n)->new FeeTotal(r.getString(1),r.getBigDecimal(2).setScale(2).toPlainString())).list();
     }
 }

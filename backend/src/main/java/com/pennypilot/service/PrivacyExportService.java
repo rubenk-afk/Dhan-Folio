@@ -29,7 +29,7 @@ public class PrivacyExportService {
         var profile=rows("SELECT id,email,name,verified_phone,onboarded,ledger_currency,reimbursement_mode,hide_balances FROM users WHERE id=:user",user);
         if(profile.size()!=1)throw new ResponseStatusException(HttpStatus.UNAUTHORIZED);
         var result=new LinkedHashMap<String,Object>();
-        result.put("format","dhan-folio-user-export");result.put("version",6);result.put("exportedAt",Instant.now().toString());
+        result.put("format","dhan-folio-user-export");result.put("version",7);result.put("exportedAt",Instant.now().toString());
         result.put("profile",profile.get(0));
         result.put("accounts",rows("SELECT id,name,type,archived,balance,opening_balance,currency,provider,created_at FROM accounts WHERE user_id=:user ORDER BY id",user));
         result.put("categories",rows("SELECT id,name,type,archived FROM categories WHERE user_id=:user ORDER BY id",user));
@@ -41,6 +41,7 @@ public class PrivacyExportService {
         result.put("loanEvents",rows("SELECT id,loan_id,account_id,kind,amount,account_delta,balance_after,reverses_event_id,created_at FROM loan_events WHERE user_id=:user ORDER BY id",user));
         result.put("savingsGoals",rows("SELECT id,account_id,name,target_amount,archived,created_at FROM savings_goals WHERE user_id=:user ORDER BY id",user));
         result.put("currencyTransfers",rows("SELECT id,source_account_id,destination_account_id,source_currency,destination_currency,source_amount,destination_amount,rate,source_fee,rate_source,created_at FROM fx_transfers WHERE user_id=:user ORDER BY id",user));
+        result.put("valuationRates",rows("SELECT id,currency,ledger_currency,ledger_per_unit,rate_date,created_at FROM fx_valuation_rates WHERE user_id=:user ORDER BY id",user));
         result.put("recurringPlans",rows("SELECT id,title,type,amount,source_id,destination_id,category_id,first_date,next_date,frequency,reminder_days,auto_post,paused,last_error FROM recurring_plans WHERE user_id=:user ORDER BY id",user));
         result.put("recurringOccurrences",rows("SELECT o.plan_id,o.due_date,o.action,o.transaction_id FROM recurring_occurrences o JOIN recurring_plans p ON p.id=o.plan_id WHERE p.user_id=:user ORDER BY o.plan_id,o.due_date",user));
         result.put("friends",rows("SELECT id,name,email,phone,archived,created_at,updated_at FROM friends WHERE owner_id=:user ORDER BY id",user));
