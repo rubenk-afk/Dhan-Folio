@@ -4,6 +4,8 @@ import {Text,TextInput,useTheme} from './ui';
 import {Button,s,} from './ui';
 import {request} from './api';
 import {randomUUID} from 'expo-crypto';
+import {remaining,reviewedAmount,refunded} from './refundReview';
+import {decimal} from './money';
 
 function Action({label,go,disabled}) {
   const {s,ink,muted,cream,green,serif,row,spread,palette,onCard,mode:appearanceMode}=useTheme();
@@ -29,6 +31,7 @@ export default function LedgerManager({initial,token,currency,hidden,run,busy,cl
   const [notice,setNotice]=useState('');
   const [search,setSearch]=useState('');
   const [archiveConfirm,setArchiveConfirm]=useState(false);
+  const [refundReview,setRefundReview]=useState(null);
   async function load(showArchived=archived,showTrash=trashView) {
     const path=accounts?(showArchived?'accounts/archived':'accounts'):(showTrash?'transactions/trash':'transactions');
     let rows,offlineFallback=false;
@@ -50,7 +53,7 @@ export default function LedgerManager({initial,token,currency,hidden,run,busy,cl
       try {setAccountRows(offlineFallback?offlineCache.dashboard.accounts:await request('accounts',token));}
       catch(e) {if(e.status!==0 || !offlineCache) throw e;setAccountRows(offlineCache.dashboard.accounts);}
     }
-    setItems(rows);setArchived(showArchived);setTrashView(showTrash);setDraft(null);setArchiveConfirm(false);setTrashConfirm(false);
+    setItems(rows);setArchived(showArchived);setTrashView(showTrash);setDraft(null);setArchiveConfirm(false);setTrashConfirm(false);setRefundReview(null);
   }
   useEffect(()=>{run(()=>load(false));},[]);
   function edit(key,value){setDraft({...draft,[key]:value});}
@@ -86,7 +89,7 @@ export default function LedgerManager({initial,token,currency,hidden,run,busy,cl
       await load();return;
     }
     if(changed || (!accounts && draft.paymentSource==='MANUAL' && offlineLedger)){
-      const amount=require('./money').decimal(draft.amountEdit===undefined?draft.exactAmount:draft.amountEdit);
+      const amount=decimal(draft.amountEdit===undefined?draft.exactAmount:draft.amountEdit);
       if(!amount) throw Error('Enter a positive amount with up to two decimal places.');
       const key=draft.editKey||randomUUID();setDraft({...draft,editKey:key});
       const applied=await mutate('edit',{...payload,clientOperationId:key,amount,
@@ -102,12 +105,40 @@ export default function LedgerManager({initial,token,currency,hidden,run,busy,cl
     await load();
   }
   function money(value,unit=currency){return hidden?'••••••':unit+' '+value;}
+  async function openRefundReview(){
+    if(draft.nativeAmount) throw Error('Foreign refunds need a native amount and conversion review, which is not available yet.');
+    const refunds=await request('transactions/'+draft.id+'/refunds',token);
+    setRefundReview({refunds,amount:'',reason:'',requestId:randomUUID(),confirmed:false});
+  }
+  async function postReviewedRefund(){
+    const amount=reviewedAmount(refundReview.amount,draft.exactAmount,refundReview.refunds);
+    const reason=refundReview.reason.trim();
+    if(reason.length>255) throw Error('Refund reason is too long.');
+    if(!refundReview.confirmed){setRefundReview({...refundReview,confirmed:true});return;}
+    await request('transactions/'+draft.id+'/refunds',token,
+      {amount,reason,clientRequestId:refundReview.requestId});
+    if(refreshOffline) await refreshOffline();
+    await load(false,false);
+  }
   const rows=(items || []).filter(r=>(accounts?r.name:[r.description,r.type,r.merchant,r.note].join(' ')).toLowerCase().includes(search.toLowerCase()));
   return <View>
     <Action label={backLabel} disabled={busy} go={close}/>
     <Text style={s.heading}>{accounts?'Manage accounts':'Transaction history'}</Text>
     {!!notice && <Text accessibilityRole="alert" style={s.muted}>{notice}</Text>}
-    {draft && trashView ? <>
+    {draft && refundReview ? <>
+      <Text style={s.title}>Review refund · {draft.description}</Text>
+      <Text style={s.muted}>Original expense {money(draft.exactAmount)} · already refunded {money(refunded(refundReview.refunds))} · remaining {money(remaining(draft.exactAmount,refundReview.refunds))}</Text>
+      <Text style={s.muted}>A confirmed refund credits {accountRows.find(a=>a.id===draft.sourceAccountId)?.name||'the original account'} once. Cash reports record it when received; category budgets correct the purchase period. Confirm only after the money has actually arrived.</Text>
+      {refundReview.refunds.map(r=><Text key={r.id} style={s.muted}>{money(decimal(String(r.exactAmount||r.amount),true))} · {new Date(r.createdAt).toLocaleDateString()}{r.reason?' · '+r.reason:''}</Text>)}
+      <Field label={'Refund received · '+currency} value={refundReview.amount} max={20}
+        change={amount=>setRefundReview({...refundReview,amount,confirmed:false})}/>
+      <Field label="Reason (optional)" value={refundReview.reason} max={255}
+        change={reason=>setRefundReview({...refundReview,reason,confirmed:false})}/>
+      <Action label={refundReview.confirmed?'Confirm refund received and credit account':'Review refund amount'}
+        disabled={busy||remaining(draft.exactAmount,refundReview.refunds)==='0.00'}
+        go={()=>run(postReviewedRefund)}/>
+      <Action label="Cancel refund review" disabled={busy} go={()=>setRefundReview(null)}/>
+    </> : draft && trashView ? <>
       <Text style={s.title}>{draft.description || 'Transaction'} · {draft.type}</Text>
       <Text style={s.muted}>{money(draft.exactAmount||draft.amount)} · Removed {new Date(draft.deletedAt).toLocaleDateString()}</Text>
       {!!draft.nativeAmount&&<Text style={s.muted}>Native amount · {money(draft.exactNativeAmount||draft.nativeAmount,draft.nativeCurrency)}</Text>}
@@ -148,6 +179,8 @@ export default function LedgerManager({initial,token,currency,hidden,run,busy,cl
             const latest=await request('transactions/'+draft.id,token);setDraft({...latest,originalSourceId:latest.sourceAccountId,originalDestinationId:latest.destinationAccountId});
           })}/>}</>}
         <Action label="Save changes" disabled={busy} go={()=>run(save)}/>
+        {!accounts && draft.type==='EXPENSE' && draft.paymentSource==='MANUAL' && !draft.nativeAmount &&
+          <Action label="Review a received refund" disabled={busy} go={()=>run(openRefundReview)}/>}
         {!accounts&&<Action label={trashConfirm?'Confirm move to trash':'Move to trash'} disabled={busy} go={()=>{
           if(!trashConfirm){setTrashConfirm(true);return;}
           const key=draft.deleteKey||randomUUID();setDraft({...draft,deleteKey:key});
@@ -169,7 +202,7 @@ export default function LedgerManager({initial,token,currency,hidden,run,busy,cl
       <Field label={accounts?'Find account':'Search description, type, merchant or note'} value={search} change={setSearch} max={255}/>
       {items===null ? <Action label={busy?'Loading…':'Load list'} disabled={busy} go={()=>run(()=>load())}/> :
         !rows.length ? <Text style={s.muted}>No matching {accounts?'accounts':'transactions'}.</Text> :
-        rows.map(r=><Button key={r.id} label={accounts?r.name:r.description} style={s.item} disabled={busy} onPress={()=>{setDraft({...r,originalSourceId:r.sourceAccountId,originalDestinationId:r.destinationAccountId});setTrashConfirm(false);}}>
+        rows.map(r=><Button key={r.id} label={accounts?r.name:r.description} style={s.item} disabled={busy} onPress={()=>{setDraft({...r,originalSourceId:r.sourceAccountId,originalDestinationId:r.destinationAccountId});setTrashConfirm(false);setRefundReview(null);}}>
           <Text style={s.title}>{accounts?r.name:r.description}</Text><Text style={s.muted}>{r.type} · {money(accounts?r.exactBalance:r.exactAmount||r.amount,accounts?r.currency:currency)}
           {!accounts && ' · '+new Date(trashView?r.deletedAt:r.occurredAt).toLocaleDateString()}</Text></Button>)}
     </>}

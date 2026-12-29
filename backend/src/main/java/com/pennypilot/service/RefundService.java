@@ -45,7 +45,8 @@ public class RefundService {
         }
         return refundRepository.findByUser_IdAndOriginalTransaction_IdOrderByCreatedAtDescIdDesc(userId, transactionId)
                 .stream()
-                .map(refund -> new RefundResponse(refund.getId(), refund.getAmount(), refund.getReason(), refund.getCreatedAt()))
+                .map(refund -> new RefundResponse(refund.getId(), refund.getAmount(),
+                        refund.getAmount().setScale(2).toPlainString(), refund.getReason(), refund.getCreatedAt()))
                 .toList();
     }
 

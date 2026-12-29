@@ -355,10 +355,18 @@ class FinancialIntegrityTests extends MySqlIntegrationTest {
     @Test void partialRefundsCannotExceedExpense() {
         Long id=expense("60"); refunds.createRefund(user,id,refund("15")); refunds.createRefund(user,id,refund("45"));
         status(409,()->refunds.createRefund(user,id,refund("0.01"))); amount("100",money(bank)); amount("60",refundRepository.getTotalRefunded(id,user));
+        assertTrue(refunds.getRefunds(user,id).stream().anyMatch(row->"15.00".equals(row.exactAmount())));
     }
     @Test void concurrentRefundsCannotOverRefund() throws Exception {
         Long id=expense("60"); var result=race(()->refunds.createRefund(user,id,refund("40")),()->refunds.createRefund(user,id,refund("40")));
         assertEquals(1,result.stream().filter(x->Objects.equals(x,409)).count()); amount("80",money(bank)); amount("40",refundRepository.getTotalRefunded(id,user));
+    }
+    @Test void trashedExpenseCannotReceiveRefund() {
+        Long id=expense("10");
+        transactions.trash(user,id,new TransactionMutationRequest(0L,UUID.randomUUID()));
+        status(404,()->refunds.createRefund(user,id,refund("2")));
+        amount("100",money(bank));
+        status(404,()->refunds.getRefunds(user,id));
     }
     @Test void incomeCannotBeRefunded() {
         Long id=transactions.createTransaction(user,payment(TransactionType.INCOME,"10",null,bank)); status(400,()->refunds.createRefund(user,id,refund("5"))); amount("110",money(bank));

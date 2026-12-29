@@ -1,0 +1,7 @@
+# Lesson 20 · Review a received refund
+
+Use **Activity → Transaction history** and choose a manual expense in the ledger currency. Select **Review a received refund**. The screen shows the original amount, all recorded refunds and the exact remaining refundable amount. Enter only money that has actually reached the original account, review the amount and destination, then select **Confirm refund received and credit account**. Nothing is posted by opening the screen or by the first review tap.
+
+The server locks the original purchase and its account, checks owner and remaining amount, and credits the account in one transaction. A stable request ID prevents a second credit if a response is lost and the user retries the same review. Refunded purchases cannot be moved to trash or financially edited. Cash reports count the refund in its receipt month; category budgets and personal cost correct the original purchase period according to existing rules.
+
+Try this with a disposable fictional account: enter a ledger-currency INR 10.00 expense, confirm an INR 2.00 received refund, then reopen the review to see INR 2.00 refunded and INR 8.00 remaining. An INR 11.00 refund must fail without changing the account. The matching bank balance should rise by INR 2.00 exactly once. The current screen requires an online connection; it does not queue a refund offline. Foreign-currency refunds are still unavailable because they require an exact native cash amount plus a separate conversion snapshot. No actual bank transfer occurs in Dhan Folio.
