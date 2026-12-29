@@ -43,7 +43,7 @@ export default function MonthlyReport({token,currency,hidden,run,busy,close,back
       </>}
       {report.loanInterest && <>
         <Text style={s.section}>Recorded loan interest</Text>
-        <Text style={s.muted}>Received interest is included in income; paid interest is included in spending. Principal movements remain separate from both.</Text>
+        <Text style={s.muted}>Net recorded interest, including any reversals this month. Received interest is in income; paid interest is in spending. Principal movements remain separate.</Text>
         {[['Received','received'],['Paid','paid']].map(([label,key])=><View key={'interest-'+key} style={[s.item,spread]}><Text style={s.title}>{label}</Text><Text>{money(report.loanInterest[key])}</Text></View>)}
       </>}
       {report.personalCost && <>

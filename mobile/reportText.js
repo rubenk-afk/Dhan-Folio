@@ -8,7 +8,7 @@ function reportText(r,currency){
     'Savings rate  '+(r.savingsRate===null?'Unavailable':r.savingsRate+'%'),
     ...(r.reimbursements?['','Matched group repayments (already in cash flow)',
       'Received  '+r.reimbursements.received,'Paid  '+r.reimbursements.paid]:[]),
-    ...(r.loanInterest?['','Recorded loan interest (already in cash flow)',
+    ...(r.loanInterest?['','Net recorded loan interest including reversals (already in cash flow)',
       'Received  '+r.loanInterest.received,'Paid  '+r.loanInterest.paid]:[]),
     ...(r.personalCost?['','Personal cost · original purchase month',
       'Gross personal cost  '+r.personalCost.gross,

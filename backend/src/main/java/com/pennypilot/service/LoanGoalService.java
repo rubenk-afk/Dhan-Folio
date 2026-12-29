@@ -28,7 +28,7 @@ public class LoanGoalService {
         public String getExactOutstanding(){return outstanding.toPlainString();}
     }
     public record LoanEvent(long id, long accountId, String kind, BigDecimal amount,
-                            BigDecimal accountDelta, BigDecimal balanceAfter, Instant createdAt) {
+                            BigDecimal accountDelta, BigDecimal balanceAfter, Long reversesEventId, Instant createdAt) {
         public String getExactAmount(){return amount.toPlainString();}
     }
     public record Goal(long id, long accountId, String accountName, String name, BigDecimal target,
@@ -37,6 +37,7 @@ public class LoanGoalService {
         public String getExactProgress(){return progress.toPlainString();}
     }
     public record SaveGoal(Long accountId, String name, BigDecimal target) {}
+    public record ReverseLoanEvent(UUID requestId) {}
     private record Account(long id, BigDecimal balance, String type, boolean archived) {}
     private record Existing(long loanId, String fingerprint) {}
 
@@ -147,6 +148,44 @@ public class LoanGoalService {
                 account.balance().add(delta));
         return loanId;
     }
+    @Transactional
+    public long reverse(long userId,long loanId,long eventId,ReverseLoanEvent input) {
+        if(input==null || input.requestId()==null || eventId<=0)throw bad("Invalid reversal request");
+        lockUser(userId);
+        String fingerprint=RequestFingerprint.of("REVERSE",loanId,eventId);
+        var old=replay(userId,input.requestId(),fingerprint);
+        if(old!=null){if(old.loanId()!=loanId)throw conflict("Request ID belongs to another loan");return loanId;}
+        var loan=jdbc.sql("SELECT principal,outstanding FROM loans WHERE id=:id AND user_id=:user FOR UPDATE")
+                .param("id",loanId).param("user",userId)
+                .query((r,n)->new BigDecimal[]{r.getBigDecimal(1),r.getBigDecimal(2)})
+                .optional().orElseThrow(()->missing("Loan"));
+        var target=jdbc.sql("SELECT id,account_id,kind,amount,account_delta FROM loan_events WHERE id=:event AND loan_id=:loan AND user_id=:user FOR UPDATE")
+                .param("event",eventId).param("loan",loanId).param("user",userId)
+                .query((r,n)->new Object[]{r.getLong(1),r.getLong(2),r.getString(3),r.getBigDecimal(4),r.getBigDecimal(5)})
+                .optional().orElseThrow(()->missing("Loan event"));
+        if(!("REPAY".equals(target[2]) || "INTEREST".equals(target[2])))
+            throw conflict("Only a repayment or interest entry can be reversed");
+        long latest=jdbc.sql("SELECT id FROM loan_events WHERE loan_id=:loan AND user_id=:user ORDER BY id DESC LIMIT 1")
+                .param("loan",loanId).param("user",userId).query(Long.class).single();
+        if(latest!=eventId)throw conflict("Only the latest loan entry can be reversed; review later entries first");
+        Account account=account(userId,(Long)target[1]);
+        BigDecimal delta=((BigDecimal)target[4]).negate();
+        balance(account,delta);
+        if("REPAY".equals(target[2])) {
+            BigDecimal restored=loan[1].add((BigDecimal)target[3]);
+            if(restored.compareTo(loan[0])>0)throw conflict("Reversal would exceed original principal");
+            jdbc.sql("UPDATE loans SET outstanding=:value WHERE id=:id")
+                    .param("value",restored).param("id",loanId).update();
+        }
+        jdbc.sql("""
+                INSERT INTO loan_events(loan_id,user_id,account_id,request_id,request_fingerprint,kind,amount,account_delta,balance_after,reverses_event_id,created_at)
+                VALUES(:loan,:user,:account,:key,:fingerprint,'REVERSAL',:amount,:delta,:balance,:target,:created)
+                """).param("loan",loanId).param("user",userId).param("account",account.id())
+                .param("key",input.requestId().toString()).param("fingerprint",fingerprint)
+                .param("amount",target[3]).param("delta",delta).param("balance",account.balance().add(delta))
+                .param("target",eventId).param("created",now()).update();
+        return loanId;
+    }
     @Transactional(readOnly=true)
     public List<Loan> loans(long userId) {
         return jdbc.sql("SELECT id,direction,party,currency,opening_account_id,principal,outstanding,created_at FROM loans WHERE user_id=:user ORDER BY id DESC")
@@ -157,10 +196,10 @@ public class LoanGoalService {
     public List<LoanEvent> events(long userId,long loanId) {
         if(jdbc.sql("SELECT id FROM loans WHERE id=:id AND user_id=:user").param("id",loanId).param("user",userId)
                 .query(Long.class).optional().isEmpty())throw missing("Loan");
-        return jdbc.sql("SELECT id,account_id,kind,amount,account_delta,balance_after,created_at FROM loan_events WHERE loan_id=:id AND user_id=:user ORDER BY id")
+        return jdbc.sql("SELECT id,account_id,kind,amount,account_delta,balance_after,reverses_event_id,created_at FROM loan_events WHERE loan_id=:id AND user_id=:user ORDER BY id")
                 .param("id",loanId).param("user",userId)
                 .query((r,n)->new LoanEvent(r.getLong(1),r.getLong(2),r.getString(3),r.getBigDecimal(4),r.getBigDecimal(5),
-                        r.getBigDecimal(6),r.getObject(7,LocalDateTime.class).toInstant(ZoneOffset.UTC))).list();
+                        r.getBigDecimal(6),r.getObject(7,Long.class),r.getObject(8,LocalDateTime.class).toInstant(ZoneOffset.UTC))).list();
     }
     @Transactional
     public long saveGoal(long userId,Long goalId,SaveGoal input) {

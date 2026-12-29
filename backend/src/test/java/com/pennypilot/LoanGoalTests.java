@@ -10,6 +10,7 @@ import jakarta.persistence.EntityManager;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.springframework.beans.factory.annotation.Autowired;
+import org.springframework.jdbc.core.simple.JdbcClient;
 import org.springframework.transaction.PlatformTransactionManager;
 import org.springframework.transaction.support.TransactionTemplate;
 import org.springframework.web.server.ResponseStatusException;
@@ -26,6 +27,7 @@ class LoanGoalTests extends MySqlIntegrationTest {
     @Autowired AnalyticsService analytics;
     @Autowired AccountRepository accounts;
     @Autowired EntityManager em;
+    @Autowired JdbcClient jdbc;
     @Autowired PlatformTransactionManager tm;
     long user,other,bank,savings,foreign;
     @BeforeEach void setup() {
@@ -87,6 +89,72 @@ class LoanGoalTests extends MySqlIntegrationTest {
         assertEquals("12.50",report.income());assertEquals("7.25",report.grossSpending());
         assertEquals("12.50",report.loanInterest().received());assertEquals("7.25",report.loanInterest().paid());
         assertEquals("7.25",report.personalCost().net());
+    }
+    @Test void latestRepaymentReversalRestoresPrincipalOnceAndBlocksStaleOrForeignRequests(){
+        long loan=service.open(user,new LoanGoalService.OpenLoan(UUID.randomUUID(),bank,"LENT","Friend",new BigDecimal("100")));
+        service.repay(user,loan,new LoanGoalService.RepayLoan(UUID.randomUUID(),bank,new BigDecimal("40")));
+        long repayment=service.events(user,loan).getLast().id();
+        status(404,()->service.reverse(other,loan,repayment,new LoanGoalService.ReverseLoanEvent(UUID.randomUUID())));
+        UUID key=UUID.randomUUID();var request=new LoanGoalService.ReverseLoanEvent(key);
+        service.reverse(user,loan,repayment,request);service.reverse(user,loan,repayment,request);
+        amount("900",balance(bank));amount("100",service.loans(user).getFirst().outstanding());
+        var history=service.events(user,loan);assertEquals(3,history.size());
+        assertEquals("REVERSAL",history.getLast().kind());assertEquals(repayment,history.getLast().reversesEventId());
+        status(409,()->service.reverse(user,loan,repayment,new LoanGoalService.ReverseLoanEvent(UUID.randomUUID())));
+        status(409,()->service.reverse(user,loan,history.getFirst().id(),new LoanGoalService.ReverseLoanEvent(UUID.randomUUID())));
+        long different=service.open(user,new LoanGoalService.OpenLoan(UUID.randomUUID(),bank,"BORROWED","Lender",new BigDecimal("5")));
+        status(409,()->service.reverse(user,different,service.events(user,different).getFirst().id(),request));
+    }
+    @Test void interestReversalCorrectsReportAndRejectsInsufficientBalance(){
+        long lent=service.open(user,new LoanGoalService.OpenLoan(UUID.randomUUID(),bank,"LENT","Friend",new BigDecimal("50")));
+        service.interest(user,lent,new LoanGoalService.RepayLoan(UUID.randomUUID(),savings,new BigDecimal("15")));
+        long receipt=service.events(user,lent).getLast().id();
+        transactions.createTransaction(user,expense(savings,"110"));
+        amount("5",balance(savings));
+        status(409,()->service.reverse(user,lent,receipt,new LoanGoalService.ReverseLoanEvent(UUID.randomUUID())));
+        amount("5",balance(savings));assertEquals(2,service.events(user,lent).size());
+        transactions.createTransaction(user,income(savings,"10"));
+        service.reverse(user,lent,receipt,new LoanGoalService.ReverseLoanEvent(UUID.randomUUID()));
+        amount("0",balance(savings));amount("50",service.loans(user).getFirst().outstanding());
+        var month=YearMonth.now(ZoneId.of("Asia/Kolkata"));var report=analytics.report(user,month.getYear(),month.getMonthValue());
+        assertEquals("0.00",report.loanInterest().received());
+        assertEquals("10.00",report.income());
+    }
+    @Test void crossMonthInterestReversalAppearsInCorrectionMonthWithoutRewritingHistory(){
+        long loan=service.open(user,new LoanGoalService.OpenLoan(UUID.randomUUID(),bank,"LENT","Friend",new BigDecimal("10")));
+        service.interest(user,loan,new LoanGoalService.RepayLoan(UUID.randomUUID(),bank,new BigDecimal("3")));
+        long interest=service.events(user,loan).getLast().id();
+        var previous=YearMonth.now(ZoneId.of("Asia/Kolkata")).minusMonths(1);
+        var past=previous.atDay(15).atStartOfDay();
+        jdbc.sql("UPDATE loans SET created_at=:past WHERE id=:loan").param("past",past).param("loan",loan).update();
+        jdbc.sql("UPDATE loan_events SET created_at=:past WHERE loan_id=:loan")
+                .param("past",past).param("loan",loan).update();
+        service.reverse(user,loan,interest,new LoanGoalService.ReverseLoanEvent(UUID.randomUUID()));
+        var earlier=analytics.report(user,previous.getYear(),previous.getMonthValue());
+        var currentMonth=previous.plusMonths(1);
+        var current=analytics.report(user,currentMonth.getYear(),currentMonth.getMonthValue());
+        assertEquals("3.00",earlier.loanInterest().received());
+        assertEquals("-3.00",current.loanInterest().received());
+        assertEquals("-3.00",current.income());
+        amount("990",balance(bank));amount("10",service.loans(user).getFirst().outstanding());
+    }
+    @Test void borrowedRepaymentReversalCreditsAccountAndRestoresDebt(){
+        long loan=service.open(user,new LoanGoalService.OpenLoan(UUID.randomUUID(),bank,"BORROWED","Lender",new BigDecimal("80")));
+        service.repay(user,loan,new LoanGoalService.RepayLoan(UUID.randomUUID(),bank,new BigDecimal("30")));
+        amount("1050",balance(bank));amount("50",service.loans(user).getFirst().outstanding());
+        long repayment=service.events(user,loan).getLast().id();
+        service.reverse(user,loan,repayment,new LoanGoalService.ReverseLoanEvent(UUID.randomUUID()));
+        amount("1080",balance(bank));amount("80",service.loans(user).getFirst().outstanding());
+        var month=YearMonth.now(ZoneId.of("Asia/Kolkata"));
+        assertEquals("0.00",analytics.report(user,month.getYear(),month.getMonthValue()).grossSpending());
+    }
+    private CreateTransactionRequest expense(long account,String value){
+        CreateTransactionRequest request=new CreateTransactionRequest();request.setType(TransactionType.EXPENSE);
+        request.setAmount(new BigDecimal(value));request.setSourceAccountId(account);return request;
+    }
+    private CreateTransactionRequest income(long account,String value){
+        CreateTransactionRequest request=new CreateTransactionRequest();request.setType(TransactionType.INCOME);
+        request.setAmount(new BigDecimal(value));request.setDestinationAccountId(account);return request;
     }
     @Test void goalProgressReadsOneAccountAndTransferDoesNotCreateMoney() {
         long goal=service.saveGoal(user,null,new LoanGoalService.SaveGoal(savings,"Emergency",new BigDecimal("500")));

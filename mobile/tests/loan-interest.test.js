@@ -9,6 +9,6 @@ test('export labels paid and received interest already included in cash flow',()
     personalCost:{gross:'7.25',purchasePeriodRefunds:'0.00',net:'7.25'},
     categories:[],merchants:[],trend:[]};
   const text=reportText(report,'INR');
-  assert.match(text,/Recorded loan interest \(already in cash flow\)\nReceived  12\.50\nPaid  7\.25/);
+  assert.match(text,/Net recorded loan interest including reversals \(already in cash flow\)\nReceived  12\.50\nPaid  7\.25/);
   assert.match(text,/Net savings  5\.25/);
 });

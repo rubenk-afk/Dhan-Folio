@@ -28,6 +28,15 @@ class BackupValidationTests {
     @SuppressWarnings("unchecked") private static List<Map<String,Object>> rows(Map<String,Object> data,String section){
         return (List<Map<String,Object>>)data.get(section);
     }
+    private static Map<String,Object> copy(Map<String,Object> data){
+        Map<String,Object> result=new LinkedHashMap<>(data);
+        for(String section:SECTIONS){
+            List<Map<String,Object>> items=new ArrayList<>();
+            for(var row:rows(data,section))items.add(new LinkedHashMap<>(row));
+            result.put(section,items);
+        }
+        return result;
+    }
     @Test void validEmptySnapshotHasAllSections(){assertEquals(21,validate(fixture()).size());
         var previous=fixture();previous.put("version",2);assertEquals(21,validate(previous).size());
         assertThrows(ResponseStatusException.class,()->restorable(coreWithVersion(2)));
@@ -138,6 +147,26 @@ class BackupValidationTests {
         assertThrows(ResponseStatusException.class,()->restorable(wrongDelta));
         var beforeOpen=linked();rows(beforeOpen,"loanEvents").get(0).put("kind","INTEREST");
         assertThrows(ResponseStatusException.class,()->restorable(beforeOpen));
+    }
+    @Test void reviewedLoanReversalRequiresImmediateOwnedMatchingEvent(){
+        var valid=linked();valid.put("version",6);
+        rows(valid,"loanEvents").forEach(row->row.put("reverses_event_id",null));
+        rows(valid,"loanEvents").add(new LinkedHashMap<>(Map.of("id",11,"loan_id",6,"account_id",1,"kind","INTEREST",
+                "amount","2.00","account_delta","2.00","balance_after","86.00",
+                "created_at","2026-12-29T02:30:00Z")));
+        rows(valid,"loanEvents").get(2).put("reverses_event_id",null);
+        rows(valid,"loanEvents").add(new LinkedHashMap<>(Map.of("id",12,"loan_id",6,"account_id",1,"kind","REVERSAL",
+                "amount","2.00","account_delta","-2.00","balance_after","84.00","reverses_event_id",11,
+                "created_at","2026-12-29T02:40:00Z")));
+        assertDoesNotThrow(()->restorable(valid));
+        var wrongTarget=copy(valid);rows(wrongTarget,"loanEvents").get(3).put("reverses_event_id",8);
+        assertThrows(ResponseStatusException.class,()->restorable(wrongTarget));
+        var wrongAmount=copy(valid);rows(wrongAmount,"loanEvents").get(3).put("amount","3.00");
+        assertThrows(ResponseStatusException.class,()->restorable(wrongAmount));
+        var wrongAccount=copy(valid);rows(wrongAccount,"loanEvents").get(3).put("account_id",999);
+        assertThrows(ResponseStatusException.class,()->restorable(wrongAccount));
+        var legacy=copy(valid);legacy.put("version",5);
+        assertThrows(ResponseStatusException.class,()->restorable(legacy));
     }
     @Test void currencyTransferMustRetainExactRateFeeCurrenciesAndBalance(){
         var valid=core();rows(valid,"accounts").get(0).put("balance","69.00");

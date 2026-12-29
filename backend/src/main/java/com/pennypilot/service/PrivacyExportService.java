@@ -29,7 +29,7 @@ public class PrivacyExportService {
         var profile=rows("SELECT id,email,name,verified_phone,onboarded,ledger_currency,reimbursement_mode,hide_balances FROM users WHERE id=:user",user);
         if(profile.size()!=1)throw new ResponseStatusException(HttpStatus.UNAUTHORIZED);
         var result=new LinkedHashMap<String,Object>();
-        result.put("format","dhan-folio-user-export");result.put("version",5);result.put("exportedAt",Instant.now().toString());
+        result.put("format","dhan-folio-user-export");result.put("version",6);result.put("exportedAt",Instant.now().toString());
         result.put("profile",profile.get(0));
         result.put("accounts",rows("SELECT id,name,type,archived,balance,opening_balance,currency,provider,created_at FROM accounts WHERE user_id=:user ORDER BY id",user));
         result.put("categories",rows("SELECT id,name,type,archived FROM categories WHERE user_id=:user ORDER BY id",user));
@@ -38,7 +38,7 @@ public class PrivacyExportService {
         result.put("budgets",rows("SELECT id,category_id,limit_amount,budget_year,budget_month,rollover_mode,period_start,period_end,planned_amount FROM budgets WHERE user_id=:user ORDER BY id",user));
         result.put("reconciliations",rows("SELECT r.id,r.account_id,r.before_balance,r.after_balance,r.note,r.created_at FROM account_reconciliations r JOIN accounts a ON a.id=r.account_id WHERE a.user_id=:user ORDER BY r.id",user));
         result.put("loans",rows("SELECT id,opening_account_id,direction,party,principal,outstanding,currency,created_at FROM loans WHERE user_id=:user ORDER BY id",user));
-        result.put("loanEvents",rows("SELECT id,loan_id,account_id,kind,amount,account_delta,balance_after,created_at FROM loan_events WHERE user_id=:user ORDER BY id",user));
+        result.put("loanEvents",rows("SELECT id,loan_id,account_id,kind,amount,account_delta,balance_after,reverses_event_id,created_at FROM loan_events WHERE user_id=:user ORDER BY id",user));
         result.put("savingsGoals",rows("SELECT id,account_id,name,target_amount,archived,created_at FROM savings_goals WHERE user_id=:user ORDER BY id",user));
         result.put("currencyTransfers",rows("SELECT id,source_account_id,destination_account_id,source_currency,destination_currency,source_amount,destination_amount,rate,source_fee,rate_source,created_at FROM fx_transfers WHERE user_id=:user ORDER BY id",user));
         result.put("recurringPlans",rows("SELECT id,title,type,amount,source_id,destination_id,category_id,first_date,next_date,frequency,reminder_days,auto_post,paused,last_error FROM recurring_plans WHERE user_id=:user ORDER BY id",user));

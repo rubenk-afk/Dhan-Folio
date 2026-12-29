@@ -50,7 +50,7 @@ public class BackupRestoreService {
                     "period_start","period_end","planned_amount")),
             Map.entry("reconciliations",Set.of("id","account_id","before_balance","after_balance","note","created_at")),
             Map.entry("loans",Set.of("id","opening_account_id","direction","party","principal","outstanding","currency","created_at")),
-            Map.entry("loanEvents",Set.of("id","loan_id","account_id","kind","amount","account_delta","balance_after","created_at")),
+            Map.entry("loanEvents",Set.of("id","loan_id","account_id","kind","amount","account_delta","balance_after","reverses_event_id","created_at")),
             Map.entry("savingsGoals",Set.of("id","account_id","name","target_amount","archived","created_at")),
             Map.entry("currencyTransfers",Set.of("id","source_account_id","destination_account_id","source_currency",
                     "destination_currency","source_amount","destination_amount","rate","source_fee","rate_source","created_at")),
@@ -168,7 +168,7 @@ public class BackupRestoreService {
     static void validateRestorable(JsonNode root){
         EncryptedBackupService.validate(root);
         int version=root.path("version").asInt();
-        if(version!=4 && version!=5)throw conflict("This older backup has incomplete duplicate or timestamp history; create a fresh backup before restoring");
+        if(version!=4 && version!=5 && version!=6)throw conflict("This older backup has incomplete duplicate or timestamp history; create a fresh backup before restoring");
         Set<String> rootFields=new HashSet<>(Set.of("format","version","exportedAt","profile"));
         rootFields.addAll(Set.of(SECTIONS));
         if(!rootFields.containsAll(root.propertyNames()))throw conflict("Backup has fields this restore version does not understand");
@@ -249,7 +249,8 @@ public class BackupRestoreService {
             string(row,"note",255,true);time(row,"created_at",false);
             add(totals,account,after.subtract(before));
         }
-        Map<Long,JsonNode> loans=new HashMap<>();Map<Long,BigDecimal> repayments=new HashMap<>();Set<Long> opened=new HashSet<>();
+        Map<Long,JsonNode> loans=new HashMap<>(),loanEvents=new HashMap<>();
+        Map<Long,Long> previousLoanEvent=new HashMap<>();Map<Long,BigDecimal> repayments=new HashMap<>();Set<Long> opened=new HashSet<>();
         for(JsonNode row:root.path("loans")){
             long loan=id(row,"id"),account=id(row,"opening_account_id");
             String direction=string(row,"direction",8,false);oneOf(direction,"loan direction",Set.of("LENT","BORROWED"));
@@ -264,21 +265,39 @@ public class BackupRestoreService {
             long loan=id(row,"loan_id"),account=id(row,"account_id");JsonNode parent=loans.get(loan);
             if(parent==null || !currency.equals(accountCurrencies.get(account)) || "CREDIT_CARD".equals(accountTypes.get(account)))
                 throw invalid("Invalid loan event account");
-            String kind=string(row,"kind",8,false);oneOf(kind,"loan event kind",Set.of("OPEN","REPAY","INTEREST"));
+            long eventId=id(row,"id");
+            String kind=string(row,"kind",8,false);
+            oneOf(kind,"loan event kind",version==6?Set.of("OPEN","REPAY","INTEREST","REVERSAL"):Set.of("OPEN","REPAY","INTEREST"));
             BigDecimal value=amount(row,"amount",true),delta=signedAmount(row,"account_delta");
             amount(row,"balance_after",false);
             LocalDateTime eventTime=time(row,"created_at",false);
             if(eventTime.isBefore(time(parent,"created_at",false)))throw invalid("Loan event predates its loan");
-            String direction=parent.path("direction").asText();
-            BigDecimal expected=("LENT".equals(direction)=="OPEN".equals(kind))?value.negate():value;
-            if(delta.compareTo(expected)!=0)throw invalid("Loan event account movement differs from recorded amount");
+            if(version==6 && !row.has("reverses_event_id"))throw invalid("Missing loan reversal reference field");
+            JsonNode reversalRef=row.path("reverses_event_id");
+            if("REVERSAL".equals(kind)){
+                long targetId=id(row,"reverses_event_id");JsonNode target=loanEvents.get(targetId);
+                if(target==null || !Long.valueOf(targetId).equals(previousLoanEvent.get(loan)) ||
+                        id(target,"loan_id")!=loan || id(target,"account_id")!=account ||
+                        !("REPAY".equals(target.path("kind").asText()) || "INTEREST".equals(target.path("kind").asText())) ||
+                        value.compareTo(amount(target,"amount",true))!=0 ||
+                        delta.compareTo(signedAmount(target,"account_delta").negate())!=0 ||
+                        eventTime.isBefore(time(target,"created_at",false)))
+                    throw invalid("Invalid loan reversal target or movement");
+                if("REPAY".equals(target.path("kind").asText()))repayments.merge(loan,value.negate(),BigDecimal::add);
+            }else{
+                if(!reversalRef.isMissingNode() && !reversalRef.isNull())throw invalid("Unexpected loan reversal reference");
+                String direction=parent.path("direction").asText();
+                BigDecimal expected=("LENT".equals(direction)=="OPEN".equals(kind))?value.negate():value;
+                if(delta.compareTo(expected)!=0)throw invalid("Loan event account movement differs from recorded amount");
+            }
             if("OPEN".equals(kind)){
                 if(!opened.add(loan) || value.compareTo(amount(parent,"principal",true))!=0 ||
                         account!=id(parent,"opening_account_id"))throw invalid("Loan opening event differs from principal");
             }else if("REPAY".equals(kind)){
                 if(!opened.contains(loan))throw invalid("Loan repayment predates opening");
                 repayments.merge(loan,value,BigDecimal::add);
-            }else if(!opened.contains(loan))throw invalid("Loan interest predates opening");
+            }else if(!opened.contains(loan))throw invalid("Loan entry predates opening");
+            loanEvents.put(eventId,row);previousLoanEvent.put(loan,eventId);
             add(totals,account,delta);
         }
         for(var entry:loans.entrySet()){
@@ -620,15 +639,21 @@ public class BackupRestoreService {
                     .param("currency",string(row,"currency",3,false)).param("created",time(row,"created_at",false)).update();
             loans.put(id(row,"id"),lastId());
         }
-        for(JsonNode row:snapshot.path("loanEvents"))jdbc.sql("INSERT INTO loan_events(loan_id,user_id,account_id,request_id,request_fingerprint,kind,amount,account_delta,balance_after,created_at) "+
-                "VALUES(:loan,:user,:account,:key,:fingerprint,:kind,:amount,:delta,:balance,:created)")
+        Map<Long,Long> restoredLoanEvents=new HashMap<>();
+        for(JsonNode row:snapshot.path("loanEvents")){
+            JsonNode reverse=row.path("reverses_event_id");
+            jdbc.sql("INSERT INTO loan_events(loan_id,user_id,account_id,request_id,request_fingerprint,kind,amount,account_delta,balance_after,reverses_event_id,created_at) "+
+                "VALUES(:loan,:user,:account,:key,:fingerprint,:kind,:amount,:delta,:balance,:reverse,:created)")
                 .param("loan",mapped(loans,id(row,"loan_id"))).param("user",user)
                 .param("account",mapped(accounts,id(row,"account_id")))
                 .param("key",UUID.nameUUIDFromBytes(("restore-loan-event|"+user+"|"+id(row,"id")).getBytes(StandardCharsets.UTF_8)).toString())
                 .param("fingerprint",hash(json.writeValueAsString(row)))
                 .param("kind",string(row,"kind",8,false)).param("amount",amount(row,"amount",true))
                 .param("delta",signedAmount(row,"account_delta")).param("balance",amount(row,"balance_after",false))
+                .param("reverse",reverse.isMissingNode() || reverse.isNull()?null:mapped(restoredLoanEvents,id(row,"reverses_event_id")))
                 .param("created",time(row,"created_at",false)).update();
+            restoredLoanEvents.put(id(row,"id"),lastId());
+        }
         for(JsonNode row:snapshot.path("savingsGoals"))jdbc.sql("INSERT INTO savings_goals(user_id,account_id,name,target_amount,archived,created_at) "+
                 "VALUES(:user,:account,:name,:target,:archived,:created)")
                 .param("user",user).param("account",mapped(accounts,id(row,"account_id")))

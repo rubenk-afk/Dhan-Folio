@@ -9,15 +9,16 @@ export default function LoanGoalManager({token,currency,hidden,run,busy,close}){
   const {s}=useTheme();
   const [accounts,setAccounts]=useState([]),[loans,setLoans]=useState(null),[goals,setGoals]=useState([]);
   const [draft,setDraft]=useState(null),[confirm,setConfirm]=useState(false),[events,setEvents]=useState(null);
+  const [reversal,setReversal]=useState(null);
   const money=v=>hidden?'••••':currency+' '+v;
   async function load(){
     const [a,l,g]=await Promise.all([request('accounts',token),request('loans',token),request('goals',token)]);
-    setAccounts(a.filter(x=>x.type!=='CREDIT_CARD'&&x.currency===currency));setLoans(l);setGoals(g);setDraft(null);setConfirm(false);setEvents(null);
+    setAccounts(a.filter(x=>x.type!=='CREDIT_CARD'&&x.currency===currency));setLoans(l);setGoals(g);setDraft(null);setConfirm(false);setEvents(null);setReversal(null);
   }
   useEffect(()=>{run(load);},[]);
   const action=(label,go,disabled=false)=><Button label={label} style={s.link} disabled={busy||disabled} onPress={go}><Text style={s.linkText}>{label}</Text></Button>;
   function open(kind,item=null){
-    setConfirm(false);setEvents(null);
+    setConfirm(false);setEvents(null);setReversal(null);
     setDraft({kind,id:item?.id,requestId:randomUUID(),accountId:item?.accountId||item?.openingAccountId||accounts[0]?.id,
       direction:'LENT',party:'',name:item?.name||'',amount:kind==='goal'?item?.exactTarget||'':'',loan:item});
   }
@@ -73,7 +74,19 @@ export default function LoanGoalManager({token,currency,hidden,run,busy,close}){
         {l.exactOutstanding!=='0.00'&&action('Record principal repayment',()=>open('repay',l))}
         {action(l.direction==='LENT'?'Record interest received':'Record interest paid',()=>open('interest',l))}</View>)}
       {events&&<View style={s.item}><Text style={s.title}>Loan #{events.id} entries</Text>
-        {events.rows.map(e=><Text key={e.id} style={s.muted}>{e.kind} · {money(e.exactAmount)} · account #{e.accountId}</Text>)}</View>}
+        {events.rows.map(e=><Text key={e.id} style={s.muted}>{e.kind} · {money(e.exactAmount)} · account #{e.accountId}
+          {e.reversesEventId?' · reverses #'+e.reversesEventId:''}</Text>)}
+        {['REPAY','INTEREST'].includes(events.rows.at(-1)?.kind)&&!reversal&&
+          action('Review reversal of latest entry',()=>setReversal({event:events.rows.at(-1),requestId:randomUUID(),confirmed:false}))}
+        {reversal&&<View style={s.item}>
+          <Text style={s.title}>Reverse {reversal.event.kind.toLowerCase()} entry #{reversal.event.id}</Text>
+          <Text style={s.muted}>{money(reversal.event.exactAmount)} · {accounts.find(a=>a.id===reversal.event.accountId)?.name||'Account #'+reversal.event.accountId}. This records an opposite cash movement. Repayment reversal restores principal owed; interest reversal leaves principal unchanged. No bank payment is made.</Text>
+          {action(reversal.confirmed?'Confirm reversal':'Review and confirm reversal',()=>reversal.confirmed?
+            run(async()=>{await request('loans/'+events.id+'/events/'+reversal.event.id+'/reverse',token,
+              {requestId:reversal.requestId},'POST');await load();}):setReversal({...reversal,confirmed:true}))}
+          {action('Cancel reversal',()=>setReversal(null))}
+        </View>}
+      </View>}
       <Text style={s.section}>Savings goals</Text>
       <Text style={s.muted}>One goal per account. Progress reads that account’s current balance; it never transfers or reserves money.</Text>
       {action('Create goal',()=>open('goal'),!accounts.length)}

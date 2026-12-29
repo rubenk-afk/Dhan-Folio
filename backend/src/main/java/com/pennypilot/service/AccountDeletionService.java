@@ -39,6 +39,7 @@ public class AccountDeletionService {
             "DELETE FROM upi_captures WHERE user_id=:user",
             "DELETE FROM refunds WHERE user_id=:user",
             "DELETE FROM budgets WHERE user_id=:user",
+            "DELETE FROM loan_events WHERE user_id=:user AND kind='REVERSAL'",
             "DELETE FROM loan_events WHERE user_id=:user",
             "DELETE FROM loans WHERE user_id=:user",
             "DELETE FROM savings_goals WHERE user_id=:user",

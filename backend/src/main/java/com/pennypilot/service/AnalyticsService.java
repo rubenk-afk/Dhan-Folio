@@ -269,10 +269,16 @@ public class AnalyticsService {
     private record CashTotals(BigDecimal received,BigDecimal paid) {}
     private CashTotals loanInterest(long userId,Instant start,Instant end) {
         return jdbc.sql("""
-                SELECT COALESCE(SUM(CASE WHEN l.direction='LENT' THEN e.amount ELSE 0 END),0),
-                       COALESCE(SUM(CASE WHEN l.direction='BORROWED' THEN e.amount ELSE 0 END),0)
+                SELECT COALESCE(SUM(CASE WHEN l.direction='LENT' THEN
+                           CASE WHEN e.kind='INTEREST' THEN e.amount
+                                WHEN e.kind='REVERSAL' AND original.kind='INTEREST' THEN -e.amount ELSE 0 END ELSE 0 END),0),
+                       COALESCE(SUM(CASE WHEN l.direction='BORROWED' THEN
+                           CASE WHEN e.kind='INTEREST' THEN e.amount
+                                WHEN e.kind='REVERSAL' AND original.kind='INTEREST' THEN -e.amount ELSE 0 END ELSE 0 END),0)
                 FROM loan_events e JOIN loans l ON l.id=e.loan_id AND l.user_id=e.user_id
-                WHERE e.user_id=:user AND e.kind='INTEREST' AND e.created_at>=:start AND e.created_at<:end
+                LEFT JOIN loan_events original ON original.id=e.reverses_event_id AND original.loan_id=e.loan_id
+                WHERE e.user_id=:user AND e.kind IN ('INTEREST','REVERSAL')
+                  AND e.created_at>=:start AND e.created_at<:end
                 """).param("user",userId)
                 .param("start",java.time.LocalDateTime.ofInstant(start,java.time.ZoneOffset.UTC))
                 .param("end",java.time.LocalDateTime.ofInstant(end,java.time.ZoneOffset.UTC))
