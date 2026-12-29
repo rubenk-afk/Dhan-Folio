@@ -65,6 +65,29 @@ class LoanGoalTests extends MySqlIntegrationTest {
         service.repay(user,id,new LoanGoalService.RepayLoan(UUID.randomUUID(),bank,new BigDecimal("200")));
         amount("0",service.loans(user).getFirst().outstanding());amount("1000",balance(bank));
     }
+    @Test void interestMovesCashOnceButNeverChangesPrincipal() {
+        long lent=service.open(user,new LoanGoalService.OpenLoan(UUID.randomUUID(),bank,"LENT","Friend",new BigDecimal("200")));
+        long borrowed=service.open(user,new LoanGoalService.OpenLoan(UUID.randomUUID(),bank,"BORROWED","Lender",new BigDecimal("100")));
+        UUID receivedKey=UUID.randomUUID();
+        var received=new LoanGoalService.RepayLoan(receivedKey,savings,new BigDecimal("12.50"));
+        service.interest(user,lent,received);service.interest(user,lent,received);
+        amount("112.50",balance(savings));
+        status(409,()->service.interest(user,lent,new LoanGoalService.RepayLoan(receivedKey,savings,new BigDecimal("12.51"))));
+        status(409,()->service.repay(user,lent,received));
+        status(404,()->service.interest(other,lent,new LoanGoalService.RepayLoan(UUID.randomUUID(),foreign,new BigDecimal("1"))));
+        status(404,()->service.interest(user,lent,new LoanGoalService.RepayLoan(UUID.randomUUID(),foreign,new BigDecimal("1"))));
+        status(409,()->service.interest(user,borrowed,new LoanGoalService.RepayLoan(UUID.randomUUID(),savings,new BigDecimal("113"))));
+        service.interest(user,borrowed,new LoanGoalService.RepayLoan(UUID.randomUUID(),bank,new BigDecimal("7.25")));
+        amount("892.75",balance(bank));
+        amount("200",service.loans(user).stream().filter(l->l.id()==lent).findFirst().orElseThrow().outstanding());
+        amount("100",service.loans(user).stream().filter(l->l.id()==borrowed).findFirst().orElseThrow().outstanding());
+        assertEquals(2,service.events(user,lent).size());
+        var month=YearMonth.now(ZoneId.of("Asia/Kolkata"));
+        var report=analytics.report(user,month.getYear(),month.getMonthValue());
+        assertEquals("12.50",report.income());assertEquals("7.25",report.grossSpending());
+        assertEquals("12.50",report.loanInterest().received());assertEquals("7.25",report.loanInterest().paid());
+        assertEquals("7.25",report.personalCost().net());
+    }
     @Test void goalProgressReadsOneAccountAndTransferDoesNotCreateMoney() {
         long goal=service.saveGoal(user,null,new LoanGoalService.SaveGoal(savings,"Emergency",new BigDecimal("500")));
         status(409,()->service.saveGoal(user,null,new LoanGoalService.SaveGoal(savings,"Duplicate",new BigDecimal("900"))));

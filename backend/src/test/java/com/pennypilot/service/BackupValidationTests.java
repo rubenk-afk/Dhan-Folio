@@ -125,6 +125,20 @@ class BackupValidationTests {
         var unknownField=linked();rows(unknownField,"loans").get(0).put("interest_due","9.00");
         assertThrows(ResponseStatusException.class,()->restorable(unknownField));
     }
+    @Test void interestRestoresAsCashMovementWithoutReducingPrincipal(){
+        var valid=linked();
+        rows(valid,"reconciliations").get(0).put("before_balance","86.00");
+        rows(valid,"reconciliations").get(0).put("after_balance","82.00");
+        rows(valid,"loanEvents").add(new LinkedHashMap<>(Map.of("id",11,"loan_id",6,"account_id",1,"kind","INTEREST",
+                "amount","2.00","account_delta","2.00","balance_after","86.00",
+                "created_at","2026-12-29T02:30:00Z")));
+        assertDoesNotThrow(()->restorable(valid));
+        var wrongDelta=linked();rows(wrongDelta,"loanEvents").add(new LinkedHashMap<>(rows(valid,"loanEvents").get(2)));
+        rows(wrongDelta,"loanEvents").get(2).put("account_delta","-2.00");
+        assertThrows(ResponseStatusException.class,()->restorable(wrongDelta));
+        var beforeOpen=linked();rows(beforeOpen,"loanEvents").get(0).put("kind","INTEREST");
+        assertThrows(ResponseStatusException.class,()->restorable(beforeOpen));
+    }
     @Test void currencyTransferMustRetainExactRateFeeCurrenciesAndBalance(){
         var valid=core();rows(valid,"accounts").get(0).put("balance","69.00");
         rows(valid,"accounts").add(new LinkedHashMap<>(Map.of("id",6,"name","Foreign bank","type","BANK",

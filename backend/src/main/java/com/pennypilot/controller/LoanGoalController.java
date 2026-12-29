@@ -22,6 +22,10 @@ public class LoanGoalController {
     public java.util.Map<String,Long> repay(@PathVariable long id,@RequestBody LoanGoalService.RepayLoan request,Authentication auth) {
         return java.util.Map.of("id",service.repay(user(auth),id,request));
     }
+    @PostMapping("/loans/{id}/interest")
+    public java.util.Map<String,Long> interest(@PathVariable long id,@RequestBody LoanGoalService.RepayLoan request,Authentication auth) {
+        return java.util.Map.of("id",service.interest(user(auth),id,request));
+    }
     @GetMapping("/loans/{id}/events")
     public List<LoanGoalService.LoanEvent> events(@PathVariable long id,Authentication auth) {
         return service.events(user(auth),id);

@@ -130,6 +130,23 @@ public class LoanGoalService {
         event(userId,loanId,account.id(),input.requestId(),fingerprint,"REPAY",input.amount(),delta,account.balance().add(delta));
         return loanId;
     }
+    @Transactional
+    public long interest(long userId,long loanId,RepayLoan input) {
+        if(input==null || input.requestId()==null || input.accountId()==null)throw bad("Invalid interest request");
+        positive(input.amount());lockUser(userId);
+        String fingerprint=RequestFingerprint.of("INTEREST",loanId,input.accountId(),input.amount().setScale(2));
+        var old=replay(userId,input.requestId(),fingerprint);
+        if(old!=null){if(old.loanId()!=loanId)throw conflict("Request ID belongs to another loan");return loanId;}
+        String direction=jdbc.sql("SELECT direction FROM loans WHERE id=:id AND user_id=:user FOR UPDATE")
+                .param("id",loanId).param("user",userId).query(String.class)
+                .optional().orElseThrow(()->missing("Loan"));
+        Account account=account(userId,input.accountId());
+        BigDecimal delta="LENT".equals(direction)?input.amount():input.amount().negate();
+        balance(account,delta);
+        event(userId,loanId,account.id(),input.requestId(),fingerprint,"INTEREST",input.amount(),delta,
+                account.balance().add(delta));
+        return loanId;
+    }
     @Transactional(readOnly=true)
     public List<Loan> loans(long userId) {
         return jdbc.sql("SELECT id,direction,party,currency,opening_account_id,principal,outstanding,created_at FROM loans WHERE user_id=:user ORDER BY id DESC")

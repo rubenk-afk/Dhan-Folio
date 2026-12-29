@@ -264,21 +264,21 @@ public class BackupRestoreService {
             long loan=id(row,"loan_id"),account=id(row,"account_id");JsonNode parent=loans.get(loan);
             if(parent==null || !currency.equals(accountCurrencies.get(account)) || "CREDIT_CARD".equals(accountTypes.get(account)))
                 throw invalid("Invalid loan event account");
-            String kind=string(row,"kind",8,false);oneOf(kind,"loan event kind",Set.of("OPEN","REPAY"));
+            String kind=string(row,"kind",8,false);oneOf(kind,"loan event kind",Set.of("OPEN","REPAY","INTEREST"));
             BigDecimal value=amount(row,"amount",true),delta=signedAmount(row,"account_delta");
             amount(row,"balance_after",false);
             LocalDateTime eventTime=time(row,"created_at",false);
             if(eventTime.isBefore(time(parent,"created_at",false)))throw invalid("Loan event predates its loan");
             String direction=parent.path("direction").asText();
             BigDecimal expected=("LENT".equals(direction)=="OPEN".equals(kind))?value.negate():value;
-            if(delta.compareTo(expected)!=0)throw invalid("Loan event account movement differs from principal");
+            if(delta.compareTo(expected)!=0)throw invalid("Loan event account movement differs from recorded amount");
             if("OPEN".equals(kind)){
                 if(!opened.add(loan) || value.compareTo(amount(parent,"principal",true))!=0 ||
                         account!=id(parent,"opening_account_id"))throw invalid("Loan opening event differs from principal");
-            }else{
+            }else if("REPAY".equals(kind)){
                 if(!opened.contains(loan))throw invalid("Loan repayment predates opening");
                 repayments.merge(loan,value,BigDecimal::add);
-            }
+            }else if(!opened.contains(loan))throw invalid("Loan interest predates opening");
             add(totals,account,delta);
         }
         for(var entry:loans.entrySet()){

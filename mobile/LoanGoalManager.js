@@ -34,7 +34,7 @@ export default function LoanGoalManager({token,currency,hidden,run,busy,close}){
         if(!draft.party.trim())throw Error('Enter the person or lender.');
         await request('loans',token,{requestId:draft.requestId,accountId:draft.accountId,
           direction:draft.direction,party:draft.party.trim(),amount},'POST');
-      }else await request('loans/'+draft.id+'/repay',token,
+      }else await request('loans/'+draft.id+'/'+(draft.kind==='interest'?'interest':'repay'),token,
         {requestId:draft.requestId,accountId:draft.accountId,amount},'POST');
     }
     await load();
@@ -43,9 +43,9 @@ export default function LoanGoalManager({token,currency,hidden,run,busy,close}){
     style={s.input} value={value} maxLength={max} onChangeText={onChange} editable={!busy}/></>;
   return <View>{action('Back to Insights',close)}
     <Text style={s.heading}>Loans and savings goals</Text>
-    <Text style={s.muted}>These records track principal and account balances only. They do not send a payment, calculate interest or convert currencies.</Text>
+    <Text style={s.muted}>Record principal and interest actually paid or received. The app does not send money, calculate interest due or convert currencies.</Text>
     {draft ? <>
-      <Text style={s.section}>{draft.kind==='open'?'Record lending or borrowing':draft.kind==='repay'?'Record principal repayment':draft.id?'Edit savings goal':'Create savings goal'}</Text>
+      <Text style={s.section}>{draft.kind==='open'?'Record lending or borrowing':draft.kind==='repay'?'Record principal repayment':draft.kind==='interest'?'Record interest paid or received':draft.id?'Edit savings goal':'Create savings goal'}</Text>
       {draft.kind==='open'&&<>
         {action((draft.direction==='LENT'?'✓ ':'')+'I lent money',()=>edit({direction:'LENT'}))}
         {action((draft.direction==='BORROWED'?'✓ ':'')+'I borrowed money',()=>edit({direction:'BORROWED'}))}
@@ -58,18 +58,20 @@ export default function LoanGoalManager({token,currency,hidden,run,busy,close}){
       {field((draft.kind==='goal'?'Target':'Amount')+' · '+currency,draft.amount,v=>edit({amount:v}),20)}
       {draft.kind!=='goal'&&<Text style={s.muted}>{draft.kind==='open'?
         (draft.direction==='LENT'?'Lending subtracts from the chosen account and creates a receivable.':'Borrowing adds to the chosen account and creates a debt.'):
-        (draft.loan.direction==='LENT'?'A repayment adds to the chosen account.':'A repayment subtracts from the chosen account.')}</Text>}
+        (draft.kind==='interest'?'Record only interest that actually moved through this account. Principal owed stays the same. ': '')+
+        (draft.loan.direction==='LENT'?'This adds to the chosen account.':'This subtracts from the chosen account.')}</Text>}
       {action(confirm?'Confirm ledger entry':'Review '+(draft.kind==='goal'?'goal':'balance movement'),
         ()=>confirm?run(save):setConfirm(true),!draft.accountId)}
       {action('Cancel',()=>setDraft(null))}
     </> : <>
-      <Text style={s.section}>Loans · principal only</Text>
+      <Text style={s.section}>Loans</Text>
       {action('Record lending or borrowing',()=>open('open'),!accounts.length)}
       {loans?.length===0&&<Text style={s.muted}>No loan records yet.</Text>}
       {loans?.map(l=><View key={l.id} style={s.item}><Text style={s.title}>{l.party} · {l.direction==='LENT'?'Lent':'Borrowed'}</Text>
         <Text style={s.muted}>Principal {money(l.exactPrincipal)} · Outstanding {money(l.exactOutstanding)}</Text>
         {action('View entries',()=>run(async()=>setEvents({id:l.id,rows:await request('loans/'+l.id+'/events',token)})))}
-        {l.exactOutstanding!=='0.00'&&action('Record repayment',()=>open('repay',l))}</View>)}
+        {l.exactOutstanding!=='0.00'&&action('Record principal repayment',()=>open('repay',l))}
+        {action(l.direction==='LENT'?'Record interest received':'Record interest paid',()=>open('interest',l))}</View>)}
       {events&&<View style={s.item}><Text style={s.title}>Loan #{events.id} entries</Text>
         {events.rows.map(e=><Text key={e.id} style={s.muted}>{e.kind} · {money(e.exactAmount)} · account #{e.accountId}</Text>)}</View>}
       <Text style={s.section}>Savings goals</Text>

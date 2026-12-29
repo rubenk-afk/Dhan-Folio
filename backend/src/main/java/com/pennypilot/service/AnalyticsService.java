@@ -98,8 +98,9 @@ public class AnalyticsService {
                 );
 
         // Handle null results
-        income = zeroIfNull(income);
-        expenses = zeroIfNull(expenses);
+        var interest=loanInterest(userId,start,end);
+        income = zeroIfNull(income).add(interest.received());
+        expenses = zeroIfNull(expenses).add(interest.paid());
         refunds = zeroIfNull(refunds);
 
         // Calculate net expenses
@@ -211,8 +212,9 @@ public class AnalyticsService {
     public record MonthlyReport(int year, int month, String income, String grossSpending, String refunds,
                                 String netSpending, String savings, String savingsRate, List<Line> categories,
                                 List<Line> merchants, List<Trend> trend, PersonalCost personalCost,
-                                ReimbursementCash reimbursements) {}
+                                ReimbursementCash reimbursements, LoanInterest loanInterest) {}
     public record ReimbursementCash(String received,String paid) {}
+    public record LoanInterest(String received,String paid) {}
     public record PersonalCost(String gross, String purchasePeriodRefunds, String net,
                                String sharedOwnerShares, String linkedPaymentsReplaced) {}
 
@@ -265,6 +267,17 @@ public class AnalyticsService {
     }
 
     private record CashTotals(BigDecimal received,BigDecimal paid) {}
+    private CashTotals loanInterest(long userId,Instant start,Instant end) {
+        return jdbc.sql("""
+                SELECT COALESCE(SUM(CASE WHEN l.direction='LENT' THEN e.amount ELSE 0 END),0),
+                       COALESCE(SUM(CASE WHEN l.direction='BORROWED' THEN e.amount ELSE 0 END),0)
+                FROM loan_events e JOIN loans l ON l.id=e.loan_id AND l.user_id=e.user_id
+                WHERE e.user_id=:user AND e.kind='INTEREST' AND e.created_at>=:start AND e.created_at<:end
+                """).param("user",userId)
+                .param("start",java.time.LocalDateTime.ofInstant(start,java.time.ZoneOffset.UTC))
+                .param("end",java.time.LocalDateTime.ofInstant(end,java.time.ZoneOffset.UTC))
+                .query((row,n)->new CashTotals(row.getBigDecimal(1),row.getBigDecimal(2))).single();
+    }
     private CashTotals reimbursementCash(long userId,Instant start,Instant end) {
         return jdbc.sql("""
                 SELECT COALESCE(SUM(CASE WHEN s.to_friend_id IS NULL THEN t.amount ELSE 0 END),0),
@@ -284,6 +297,7 @@ public class AnalyticsService {
         Instant start=getMonthStart(YearMonth.of(year,month));
         Instant end=getMonthStart(YearMonth.of(year,month).plusMonths(1));
         CashTotals matchedCash=reimbursementCash(userId,start,end);
+        CashTotals interestCash=loanInterest(userId,start,end);
         var summary = getMonthlySummary(userId, year, month);
         var income = summary.getTotalIncome();
         var savings = summary.getNetSavings();
@@ -301,7 +315,8 @@ public class AnalyticsService {
                 money(summary.getTotalRefunds()), money(summary.getNetExpenses()), money(savings), rate,
                 categoryLines, merchantLines, trend,
                 personalCost(userId,start,end,summary.getTotalExpenses(),matchedCash.paid()),
-                new ReimbursementCash(money(matchedCash.received()),money(matchedCash.paid())));
+                new ReimbursementCash(money(matchedCash.received()),money(matchedCash.paid())),
+                new LoanInterest(money(interestCash.received()),money(interestCash.paid())));
     }
 
     public record RangeAnalytics(MonthlySummaryResponse summary, List<CategoryExpenseResponse> categories) {}
@@ -421,8 +436,9 @@ public class AnalyticsService {
                                     end
                             );
 
-            income = zeroIfNull(income);
-            expenses = zeroIfNull(expenses);
+            var interest=loanInterest(userId,start,end);
+            income = zeroIfNull(income).add(interest.received());
+            expenses = zeroIfNull(expenses).add(interest.paid());
             refunds = zeroIfNull(refunds);
 
             // 4. Calculate net spending
