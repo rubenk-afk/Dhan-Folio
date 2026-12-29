@@ -89,12 +89,16 @@ class DashboardTests extends MySqlIntegrationTest {
     }
 
     @Test void onlyTheLocalWebPreviewMayPreflight() throws Exception {
-        for (String origin : new String[]{"http://localhost:8081", "https://example.invalid"}) {
-            var result = send(request("dashboard").header("Origin", origin)
-                    .header("Access-Control-Request-Method", "GET")
-                    .header("Access-Control-Request-Headers", "authorization")
-                    .method("OPTIONS", HttpRequest.BodyPublishers.noBody()));
-            assertEquals(origin.startsWith("http:") ? 200 : 403, result.statusCode());
+        for (String path : new String[]{"dashboard", "fx/valuation-rates", "fx/transfers", "fx/transfers/fees"}) {
+            for (String origin : new String[]{"http://localhost:8081", "http://127.0.0.1:8081", "https://example.invalid"}) {
+                for (String method : new String[]{"GET", "POST"}) {
+                    var result = send(request(path).header("Origin", origin)
+                            .header("Access-Control-Request-Method", method)
+                            .header("Access-Control-Request-Headers", "authorization,content-type")
+                            .method("OPTIONS", HttpRequest.BodyPublishers.noBody()));
+                    assertEquals(origin.startsWith("http:") ? 200 : 403, result.statusCode(), path+" "+origin+" "+method);
+                }
+            }
         }
     }
     @Test void valuationNeedsEveryCurrentManualRateAndKeepsNativeBalances() throws Exception {
