@@ -133,7 +133,9 @@ public class EncryptedBackupService {
     }
     static Map<String,Integer> validate(JsonNode root){
         if(root==null || !root.isObject() || !"dhan-folio-user-export".equals(root.path("format").asText()) ||
-                (root.path("version").asInt()!=1 && root.path("version").asInt()!=2) || !root.path("profile").isObject() ||
+                (root.path("version").asInt()!=1 && root.path("version").asInt()!=2 &&
+                        root.path("version").asInt()!=3 && root.path("version").asInt()!=4) ||
+                !root.path("profile").isObject() ||
                 root.path("profile").path("email").asText().isBlank() || root.path("exportedAt").asText().isBlank())throw bad();
         try{Instant.parse(root.path("exportedAt").asText());}catch(Exception invalid){throw bad();}
         Map<String,Set<Long>> ids=new LinkedHashMap<>();Map<String,Integer> counts=new LinkedHashMap<>();

@@ -16,6 +16,7 @@ import java.security.NoSuchAlgorithmException;
 import java.sql.Timestamp;
 import java.time.Instant;
 import java.time.LocalDate;
+import java.time.LocalDateTime;
 import java.time.ZoneOffset;
 import java.util.HashMap;
 import java.util.HashSet;
@@ -24,13 +25,16 @@ import java.util.Map;
 import java.util.Set;
 import java.util.UUID;
 import java.util.Base64;
+import java.util.ArrayList;
+import java.util.List;
 
 /** Restores supported linked ledger records into an empty account. Every other populated section fails closed. */
 @Service
 public class BackupRestoreService {
     private static final Set<String> SUPPORTED=Set.of("accounts","categories","transactions","refunds","budgets",
             "reconciliations","loans","loanEvents","savingsGoals","currencyTransfers","recurringPlans",
-            "recurringOccurrences","receipts","statementPostedRows");
+            "recurringOccurrences","friends","groups","groupMembers","sharedExpenses","sharedSplits",
+            "groupSettlements","upiReviews","receipts","statementPostedRows");
     private static final String[] SECTIONS={"accounts","categories","transactions","refunds","budgets",
             "reconciliations","loans","loanEvents","savingsGoals","currencyTransfers","recurringPlans",
             "recurringOccurrences","friends","groups","groupMembers","sharedExpenses","sharedSplits",
@@ -53,6 +57,17 @@ public class BackupRestoreService {
             Map.entry("recurringPlans",Set.of("id","title","type","amount","source_id","destination_id","category_id",
                     "first_date","next_date","frequency","reminder_days","auto_post","paused","last_error")),
             Map.entry("recurringOccurrences",Set.of("plan_id","due_date","action","transaction_id")),
+            Map.entry("friends",Set.of("id","name","email","phone","archived","created_at","updated_at")),
+            Map.entry("groups",Set.of("id","name","description","archived","created_at","updated_at")),
+            Map.entry("groupMembers",Set.of("id","group_id","friend_id","active","joined_at")),
+            Map.entry("sharedExpenses",Set.of("id","group_id","title","description","amount","spent_at","paid_by_friend_id",
+                    "source_transaction_id","category_id","split_mode","voided","created_at","updated_at")),
+            Map.entry("sharedSplits",Set.of("id","shared_expense_id","friend_id","participant_key","amount","created_at")),
+            Map.entry("groupSettlements",Set.of("id","group_id","from_friend_id","to_friend_id","amount","note",
+                    "settled_at","voided","created_at")),
+            Map.entry("upiReviews",Set.of("id","client_event_id","amount","direction","counterparty","occurred_at",
+                    "received_at","reference_id","confirmed_reference_id","status","reviewed_at",
+                    "linked_transaction_id","source_package","possible_duplicate_of_capture_id")),
             Map.entry("receipts",Set.of("id","transaction_id","shared_expense_id","upi_capture_id","media_type","image")),
             Map.entry("statementPostedRows",Set.of("account_id","row_hash","transaction_id","created_at")));
     private final JdbcClient jdbc;
@@ -130,11 +145,11 @@ public class BackupRestoreService {
             return image;
         }catch(IllegalArgumentException bad){throw invalid("Invalid receipt image encoding");}
     }
-    private static Timestamp time(JsonNode row,String field,boolean optional){
+    private static LocalDateTime time(JsonNode row,String field,boolean optional){
         String value=string(row,field,50,optional);if(value==null)return null;
         try{Instant parsed=Instant.parse(value);int year=parsed.atOffset(ZoneOffset.UTC).getYear();
             if(year<1000 || year>9999)throw invalid("Invalid backup time: "+field);
-            return Timestamp.from(parsed);
+            return LocalDateTime.ofInstant(parsed,ZoneOffset.UTC);
         }catch(ResponseStatusException bad){throw bad;}
         catch(Exception bad){throw invalid("Invalid backup time: "+field);}
     }
@@ -152,7 +167,8 @@ public class BackupRestoreService {
     /** Validate every supported row before the first insert, including the final account balance equation. */
     static void validateRestorable(JsonNode root){
         EncryptedBackupService.validate(root);
-        if(root.path("version").asInt()!=2)throw conflict("This older backup lacks statement posting history; create a new backup before restoring");
+        int version=root.path("version").asInt();
+        if(version!=4)throw conflict("This older backup has incomplete duplicate or timestamp history; create a fresh backup before restoring");
         Set<String> rootFields=new HashSet<>(Set.of("format","version","exportedAt","profile"));
         rootFields.addAll(Set.of(SECTIONS));
         if(!rootFields.containsAll(root.propertyNames()))throw conflict("Backup has fields this restore version does not understand");
@@ -199,10 +215,10 @@ public class BackupRestoreService {
             if(source!=null && !currency.equals(accountCurrencies.get(source)))throw invalid("Transaction source currency differs");
             if(destination!=null && !currency.equals(accountCurrencies.get(destination)))throw invalid("Transaction destination currency differs");
             string(row,"description",255,true);string(row,"merchant",120,true);string(row,"note",500,true);
-            if(!"MANUAL".equals(string(row,"payment_source",12,false)))throw conflict("UPI linked transactions are not restorable yet");
+            oneOf(string(row,"payment_source",12,false),"transaction payment source",Set.of("MANUAL","UPI"));
             time(row,"occurred_at",false);time(row,"created_at",false);
             if(!row.path("revision").isIntegralNumber() || row.path("revision").asLong()<0)throw invalid("Invalid transaction revision");
-            Timestamp deleted=time(row,"deleted_at",true);
+            LocalDateTime deleted=time(row,"deleted_at",true);
             if(deleted==null){if(source!=null)add(totals,source,value.negate());if(destination!=null)add(totals,destination,value);}
             transactions.put(transaction,row);
         }
@@ -251,8 +267,8 @@ public class BackupRestoreService {
             String kind=string(row,"kind",8,false);oneOf(kind,"loan event kind",Set.of("OPEN","REPAY"));
             BigDecimal value=amount(row,"amount",true),delta=signedAmount(row,"account_delta");
             amount(row,"balance_after",false);
-            Timestamp eventTime=time(row,"created_at",false);
-            if(eventTime.before(time(parent,"created_at",false)))throw invalid("Loan event predates its loan");
+            LocalDateTime eventTime=time(row,"created_at",false);
+            if(eventTime.isBefore(time(parent,"created_at",false)))throw invalid("Loan event predates its loan");
             String direction=parent.path("direction").asText();
             BigDecimal expected=("LENT".equals(direction)=="OPEN".equals(kind))?value.negate():value;
             if(delta.compareTo(expected)!=0)throw invalid("Loan event account movement differs from principal");
@@ -325,7 +341,7 @@ public class BackupRestoreService {
             if(transaction!=null){JsonNode entry=transactions.get(transaction);
                 if(entry==null || !recordedTransactions.add(transaction) ||
                         time(entry,"deleted_at",true)!=null ||
-                        !time(entry,"occurred_at",false).toInstant().atZone(RecurringService.ZONE).toLocalDate().equals(due.toLocalDate()) ||
+                        !time(entry,"occurred_at",false).toInstant(ZoneOffset.UTC).atZone(RecurringService.ZONE).toLocalDate().equals(due.toLocalDate()) ||
                         !"MANUAL".equals(entry.path("payment_source").asText()) ||
                         !plan.path("type").asText().equals(entry.path("type").asText()) ||
                         amount(plan,"amount",true).compareTo(amount(entry,"amount",true))!=0 ||
@@ -337,11 +353,135 @@ public class BackupRestoreService {
         }
         for(var entry:plans.entrySet())if(!nextDue.get(entry.getKey()).equals(date(entry.getValue(),"next_date",false).toLocalDate()))
             throw invalid("Recurring next date differs from occurrence history");
-        Set<Long> receiptTargets=new HashSet<>();
+        Map<Long,JsonNode> friends=new HashMap<>(),groups=new HashMap<>(),shared=new HashMap<>();
+        for(JsonNode row:root.path("friends")){
+            long friend=id(row,"id");string(row,"name",120,false);string(row,"email",254,true);
+            string(row,"phone",20,true);bool(row,"archived");time(row,"created_at",false);time(row,"updated_at",false);
+            friends.put(friend,row);
+        }
+        for(JsonNode row:root.path("groups")){
+            long group=id(row,"id");string(row,"name",120,false);string(row,"description",500,true);
+            bool(row,"archived");time(row,"created_at",false);time(row,"updated_at",false);groups.put(group,row);
+        }
+        Set<String> memberships=new HashSet<>();
+        for(JsonNode row:root.path("groupMembers")){
+            long group=id(row,"group_id"),friend=id(row,"friend_id");
+            if(!groups.containsKey(group) || !friends.containsKey(friend) || !memberships.add(group+"|"+friend))
+                throw invalid("Invalid group membership");
+            bool(row,"active");time(row,"joined_at",false);
+        }
+        Set<Long> linkedExpenses=new HashSet<>();Map<Long,List<JsonNode>> splitsByExpense=new HashMap<>();
+        Map<Long,Map<String,BigDecimal>> groupNets=new HashMap<>();
+        for(JsonNode row:root.path("sharedExpenses")){
+            long expense=id(row,"id"),group=id(row,"group_id");
+            Long payer=optionalId(row,"paid_by_friend_id"),source=optionalId(row,"source_transaction_id"),
+                    category=optionalId(row,"category_id");
+            if(!groups.containsKey(group) || payer!=null && !memberships.contains(group+"|"+payer) ||
+                    category!=null && !"EXPENSE".equals(categoryTypes.get(category)))throw invalid("Invalid shared expense links");
+            BigDecimal value=amount(row,"amount",true);
+            if(source!=null){JsonNode entry=transactions.get(source);
+                if(payer!=null || !linkedExpenses.add(source) || entry==null ||
+                        !"EXPENSE".equals(entry.path("type").asText()) || time(entry,"deleted_at",true)!=null ||
+                        amount(entry,"amount",true).compareTo(value)!=0)throw invalid("Invalid linked shared purchase");
+            }
+            string(row,"title",120,false);string(row,"description",500,true);
+            String mode=string(row,"split_mode",12,true);
+            if(mode!=null)oneOf(mode,"shared split mode",Set.of("EQUAL","EXACT","PERCENTAGE","CUSTOM"));
+            bool(row,"voided");time(row,"spent_at",false);time(row,"created_at",false);time(row,"updated_at",false);
+            shared.put(expense,row);splitsByExpense.put(expense,new ArrayList<>());
+        }
+        for(JsonNode row:root.path("sharedSplits")){
+            long expense=id(row,"shared_expense_id");JsonNode parent=shared.get(expense);
+            if(parent==null)throw invalid("Invalid shared split expense");
+            Long friend=optionalId(row,"friend_id");long group=id(parent,"group_id");
+            if(friend!=null && !memberships.contains(group+"|"+friend))throw invalid("Split friend is not a group member");
+            String key=friend==null?"OWNER":"FRIEND:"+friend;
+            if(!key.equals(string(row,"participant_key",64,false)))throw invalid("Split participant key differs from friend");
+            amount(row,"amount",true);time(row,"created_at",false);splitsByExpense.get(expense).add(row);
+        }
+        for(var entry:shared.entrySet()){
+            long expense=entry.getKey();JsonNode row=entry.getValue();List<JsonNode> splits=splitsByExpense.get(expense);
+            if(splits.isEmpty() || splits.size()>100)throw invalid("Shared expense has no valid splits");
+            BigDecimal total=BigDecimal.ZERO;Set<String> participants=new HashSet<>();
+            for(JsonNode split:splits){
+                String key=string(split,"participant_key",64,false);
+                if(!participants.add(key))throw invalid("Duplicate shared participant");
+                total=total.add(amount(split,"amount",true));
+            }
+            if(total.compareTo(amount(row,"amount",true))!=0)throw invalid("Shared splits do not equal expense");
+            if(!bool(row,"voided")){
+                long group=id(row,"group_id");Map<String,BigDecimal> net=groupNets.computeIfAbsent(group,k->new HashMap<>());
+                Long payer=optionalId(row,"paid_by_friend_id");
+                net.merge(payer==null?"OWNER":"FRIEND:"+payer,total,BigDecimal::add);
+                for(JsonNode split:splits)net.merge(string(split,"participant_key",64,false),
+                        amount(split,"amount",true).negate(),BigDecimal::add);
+            }
+        }
+        for(JsonNode row:root.path("groupSettlements")){
+            long group=id(row,"group_id");Long from=optionalId(row,"from_friend_id"),to=optionalId(row,"to_friend_id");
+            if(!groups.containsKey(group) || java.util.Objects.equals(from,to) ||
+                    from!=null && !memberships.contains(group+"|"+from) ||
+                    to!=null && !memberships.contains(group+"|"+to))throw invalid("Invalid settlement participants");
+            BigDecimal value=amount(row,"amount",true);string(row,"note",255,true);
+            bool(row,"voided");time(row,"settled_at",false);time(row,"created_at",false);
+            if(!bool(row,"voided")){
+                Map<String,BigDecimal> net=groupNets.computeIfAbsent(group,k->new HashMap<>());
+                String sender=from==null?"OWNER":"FRIEND:"+from,receiver=to==null?"OWNER":"FRIEND:"+to;
+                BigDecimal debt=net.getOrDefault(sender,BigDecimal.ZERO),credit=net.getOrDefault(receiver,BigDecimal.ZERO);
+                if(debt.signum()>=0 || credit.signum()<=0 || value.compareTo(debt.negate().min(credit))>0)
+                    throw invalid("Settlement exceeds shared balance");
+                net.put(sender,debt.add(value));net.put(receiver,credit.subtract(value));
+            }
+        }
+        Map<Long,JsonNode> captures=new HashMap<>();Set<String> eventIds=new HashSet<>(),confirmedReferences=new HashSet<>();
+        Set<Long> linkedUpiTransactions=new HashSet<>();
+        for(JsonNode row:root.path("upiReviews")){
+            long capture=id(row,"id");String event=string(row,"client_event_id",36,false);
+            try{if(!UUID.fromString(event).toString().equals(event))throw new IllegalArgumentException();}
+            catch(IllegalArgumentException bad){throw invalid("Invalid UPI event ID");}
+            if(!eventIds.add(event))throw invalid("Duplicate UPI event ID");
+            amount(row,"amount",true);String direction=string(row,"direction",8,false);
+            oneOf(direction,"UPI direction",Set.of("DEBIT","CREDIT","UNKNOWN"));
+            string(row,"counterparty",120,true);
+            if(!string(row,"source_package",180,false).matches("[A-Za-z0-9_.]+"))
+                throw invalid("Invalid UPI source package");
+            String reference=string(row,"reference_id",80,true),confirmedReference=string(row,"confirmed_reference_id",80,true);
+            if(reference!=null && !reference.equals(reference.toUpperCase(java.util.Locale.ROOT)))
+                throw invalid("Invalid UPI reference");
+            time(row,"occurred_at",false);time(row,"received_at",false);
+            String status=string(row,"status",20,false);
+            oneOf(status,"UPI review status",Set.of("CONFIRMED","DISMISSED","PENDING_REVIEW","POSSIBLE_DUPLICATE"));
+            LocalDateTime reviewed=time(row,"reviewed_at",true);Long linked=optionalId(row,"linked_transaction_id");
+            if((status.equals("CONFIRMED") != (linked!=null && reviewed!=null)) ||
+                    !java.util.Objects.equals(status.equals("CONFIRMED")?reference:null,confirmedReference))
+                throw invalid("UPI status differs from its review and reference");
+            if(status.equals("DISMISSED") && reviewed==null ||
+                    (status.equals("PENDING_REVIEW") || status.equals("POSSIBLE_DUPLICATE")) && reviewed!=null)
+                throw invalid("UPI review timestamp differs from status");
+            if(status.equals("CONFIRMED")){
+                JsonNode entry=transactions.get(linked);
+                if(entry==null || !"UPI".equals(entry.path("payment_source").asText()) ||
+                        !Set.of("EXPENSE","INCOME").contains(entry.path("type").asText()) ||
+                        time(entry,"deleted_at",true)!=null || !linkedUpiTransactions.add(linked) ||
+                        reference!=null && !confirmedReferences.add(reference))
+                    throw invalid("Invalid confirmed UPI transaction or duplicate reference");
+            }
+            Long duplicate=optionalId(row,"possible_duplicate_of_capture_id");
+            if(duplicate!=null && duplicate==capture)throw invalid("UPI capture duplicates itself");
+            captures.put(capture,row);
+        }
+        for(JsonNode row:root.path("upiReviews")){
+            Long duplicate=optionalId(row,"possible_duplicate_of_capture_id");
+            if(duplicate!=null && !captures.containsKey(duplicate))throw invalid("UPI duplicate target is missing");
+        }
+        for(JsonNode row:root.path("transactions"))if("UPI".equals(row.path("payment_source").asText()) &&
+                !linkedUpiTransactions.contains(id(row,"id")))throw invalid("UPI transaction has no confirmed capture");
+        Set<String> receiptTargets=new HashSet<>();
         for(JsonNode row:root.path("receipts")){
-            Long transaction=optionalId(row,"transaction_id");
-            if(transaction==null || optionalId(row,"shared_expense_id")!=null || optionalId(row,"upi_capture_id")!=null ||
-                    !receiptTargets.add(transaction))throw conflict("Only one receipt per manual transaction can be restored");
+            Long transaction=optionalId(row,"transaction_id"),expense=optionalId(row,"shared_expense_id"),
+                    capture=optionalId(row,"upi_capture_id");
+            String target=transaction!=null?"T"+transaction:expense!=null?"S"+expense:"U"+capture;
+            if(!receiptTargets.add(target))throw invalid("Duplicate receipt target");
             receiptImage(row);
         }
         for(JsonNode row:root.path("statementPostedRows")){
@@ -428,7 +568,8 @@ public class BackupRestoreService {
                     .param("source",mapped(accounts,optionalId(row,"source_account_id")))
                     .param("destination",mapped(accounts,optionalId(row,"destination_account_id")))
                     .param("description",string(row,"description",255,true)).param("merchant",string(row,"merchant",120,true))
-                    .param("note",string(row,"note",500,true)).param("payment","MANUAL")
+                    .param("note",string(row,"note",500,true))
+                    .param("payment",string(row,"payment_source",12,false))
                     .param("occurred",time(row,"occurred_at",false)).param("created",time(row,"created_at",false))
                     .param("revision",row.path("revision").asLong()).param("deleted",time(row,"deleted_at",true)).update();
             transactions.put(id(row,"id"),lastId());
@@ -506,8 +647,76 @@ public class BackupRestoreService {
                 .param("plan",mapped(plans,id(row,"plan_id"))).param("due",date(row,"due_date",false))
                 .param("action",string(row,"action",6,false))
                 .param("transaction",mapped(transactions,optionalId(row,"transaction_id"))).update();
-        for(JsonNode row:snapshot.path("receipts"))jdbc.sql("INSERT INTO receipt_attachments(transaction_id,media_type,image) VALUES(:transaction,:type,:image)")
-                .param("transaction",mapped(transactions,id(row,"transaction_id")))
+        Map<Long,Long> friends=new HashMap<>(),groups=new HashMap<>(),shared=new HashMap<>();
+        for(JsonNode row:snapshot.path("friends")){
+            jdbc.sql("INSERT INTO friends(owner_id,name,email,phone,archived,created_at,updated_at) VALUES(:user,:name,:email,:phone,:archived,:created,:updated)")
+                    .param("user",user).param("name",string(row,"name",120,false))
+                    .param("email",string(row,"email",254,true)).param("phone",string(row,"phone",20,true))
+                    .param("archived",bool(row,"archived")).param("created",time(row,"created_at",false))
+                    .param("updated",time(row,"updated_at",false)).update();
+            friends.put(id(row,"id"),lastId());
+        }
+        for(JsonNode row:snapshot.path("groups")){
+            jdbc.sql("INSERT INTO expense_groups(owner_id,name,description,archived,created_at,updated_at) VALUES(:user,:name,:description,:archived,:created,:updated)")
+                    .param("user",user).param("name",string(row,"name",120,false))
+                    .param("description",string(row,"description",500,true)).param("archived",bool(row,"archived"))
+                    .param("created",time(row,"created_at",false)).param("updated",time(row,"updated_at",false)).update();
+            groups.put(id(row,"id"),lastId());
+        }
+        for(JsonNode row:snapshot.path("groupMembers"))jdbc.sql("INSERT INTO expense_group_members(group_id,friend_id,active,joined_at) VALUES(:group,:friend,:active,:joined)")
+                .param("group",mapped(groups,id(row,"group_id"))).param("friend",mapped(friends,id(row,"friend_id")))
+                .param("active",bool(row,"active")).param("joined",time(row,"joined_at",false)).update();
+        for(JsonNode row:snapshot.path("sharedExpenses")){
+            jdbc.sql("INSERT INTO shared_expenses(owner_id,group_id,title,description,amount,spent_at,paid_by_friend_id,source_transaction_id,category_id,split_mode,voided,created_at,updated_at) "+
+                    "VALUES(:user,:group,:title,:description,:amount,:spent,:payer,:source,:category,:mode,:voided,:created,:updated)")
+                    .param("user",user).param("group",mapped(groups,id(row,"group_id")))
+                    .param("title",string(row,"title",120,false)).param("description",string(row,"description",500,true))
+                    .param("amount",amount(row,"amount",true)).param("spent",time(row,"spent_at",false))
+                    .param("payer",mapped(friends,optionalId(row,"paid_by_friend_id")))
+                    .param("source",mapped(transactions,optionalId(row,"source_transaction_id")))
+                    .param("category",mapped(categories,optionalId(row,"category_id")))
+                    .param("mode",string(row,"split_mode",12,true)).param("voided",bool(row,"voided"))
+                    .param("created",time(row,"created_at",false)).param("updated",time(row,"updated_at",false)).update();
+            shared.put(id(row,"id"),lastId());
+        }
+        for(JsonNode row:snapshot.path("sharedSplits")){
+            Long friend=optionalId(row,"friend_id"),mappedFriend=mapped(friends,friend);
+            jdbc.sql("INSERT INTO shared_expense_splits(shared_expense_id,friend_id,participant_key,amount,created_at) VALUES(:expense,:friend,:key,:amount,:created)")
+                    .param("expense",mapped(shared,id(row,"shared_expense_id"))).param("friend",mappedFriend)
+                    .param("key",mappedFriend==null?"OWNER":"FRIEND:"+mappedFriend)
+                    .param("amount",amount(row,"amount",true)).param("created",time(row,"created_at",false)).update();
+        }
+        for(JsonNode row:snapshot.path("groupSettlements"))jdbc.sql("INSERT INTO group_settlements(owner_id,group_id,from_friend_id,to_friend_id,amount,note,settled_at,voided,created_at,client_request_id) "+
+                "VALUES(:user,:group,:from,:to,:amount,:note,:settled,:voided,:created,:key)")
+                .param("user",user).param("group",mapped(groups,id(row,"group_id")))
+                .param("from",mapped(friends,optionalId(row,"from_friend_id")))
+                .param("to",mapped(friends,optionalId(row,"to_friend_id")))
+                .param("amount",amount(row,"amount",true)).param("note",string(row,"note",255,true))
+                .param("settled",time(row,"settled_at",false)).param("voided",bool(row,"voided"))
+                .param("created",time(row,"created_at",false))
+                .param("key",UUID.nameUUIDFromBytes(("restore-settlement|"+user+"|"+id(row,"id")).getBytes(StandardCharsets.UTF_8)).toString()).update();
+        Map<Long,Long> captures=new HashMap<>();
+        for(JsonNode row:snapshot.path("upiReviews")){
+            jdbc.sql("INSERT INTO upi_captures(user_id,client_event_id,amount,direction,counterparty,occurred_at,received_at,reference_id,status,reviewed_at,linked_transaction_id,source_package) "+
+                    "VALUES(:user,:event,:amount,:direction,:counterparty,:occurred,:received,:reference,:status,:reviewed,:transaction,:source)")
+                    .param("user",user).param("event",string(row,"client_event_id",36,false))
+                    .param("amount",amount(row,"amount",true)).param("direction",string(row,"direction",8,false))
+                    .param("counterparty",string(row,"counterparty",120,true))
+                    .param("occurred",time(row,"occurred_at",false)).param("received",time(row,"received_at",false))
+                    .param("reference",string(row,"reference_id",80,true)).param("status",string(row,"status",20,false))
+                    .param("reviewed",time(row,"reviewed_at",true))
+                    .param("transaction",mapped(transactions,optionalId(row,"linked_transaction_id")))
+                    .param("source",string(row,"source_package",180,false)).update();
+            captures.put(id(row,"id"),lastId());
+        }
+        for(JsonNode row:snapshot.path("upiReviews"))if(optionalId(row,"possible_duplicate_of_capture_id")!=null)
+            jdbc.sql("UPDATE upi_captures SET possible_duplicate_of_capture_id=:duplicate WHERE id=:id AND user_id=:user")
+                    .param("duplicate",mapped(captures,id(row,"possible_duplicate_of_capture_id")))
+                    .param("id",mapped(captures,id(row,"id"))).param("user",user).update();
+        for(JsonNode row:snapshot.path("receipts"))jdbc.sql("INSERT INTO receipt_attachments(transaction_id,shared_expense_id,upi_capture_id,media_type,image) VALUES(:transaction,:expense,:capture,:type,:image)")
+                .param("transaction",mapped(transactions,optionalId(row,"transaction_id")))
+                .param("expense",mapped(shared,optionalId(row,"shared_expense_id")))
+                .param("capture",mapped(captures,optionalId(row,"upi_capture_id")))
                 .param("type",string(row,"media_type",16,false)).param("image",receiptImage(row)).update();
         for(JsonNode row:snapshot.path("statementPostedRows"))jdbc.sql("INSERT INTO statement_posted_rows(user_id,account_id,row_hash,transaction_id,created_at) VALUES(:user,:account,:hash,:transaction,:created)")
                 .param("user",user).param("account",mapped(accounts,id(row,"account_id")))

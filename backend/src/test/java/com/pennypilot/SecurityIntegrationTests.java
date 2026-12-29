@@ -169,7 +169,7 @@ class SecurityIntegrationTests extends MySqlIntegrationTest {
         var exported=call("GET","/api/privacy/export",bearer(token),null);
         assertEquals(200,exported.statusCode());assertTrue(exported.headers().firstValue("Content-Disposition").orElse("").contains("attachment"));
         assertEquals("no-store",exported.headers().firstValue("Cache-Control").orElse(""));
-        var data=body(exported);assertEquals(2,data.get("version").asInt());
+        var data=body(exported);assertEquals(4,data.get("version").asInt());
         assertEquals(owner.getEmail(),data.get("profile").get("email").asText());
         assertEquals(1,data.get("accounts").size());assertEquals(1,data.get("transactions").size());
         assertEquals(1,data.get("refunds").size());assertEquals(1,data.get("budgets").size());
@@ -369,6 +369,135 @@ class SecurityIntegrationTests extends MySqlIntegrationTest {
                 json.writeValueAsString(input))).get("status").asText());
         assertFalse(body(call("POST","/api/privacy/backup/preview",bearer(token),previewInput))
                 .get("restoreAvailable").asBoolean());
+    }
+    @Test void encryptedSharedHistoryRestoresOwnedLinksAndGroupBalances() throws Exception {
+        long user=owner.getId();String passphrase="fictional shared backup 123";
+        jdbc.sql("UPDATE accounts SET opening_balance=100,created_at=UTC_TIMESTAMP(6) WHERE id=:account")
+                .param("account",account).update();
+        jdbc.sql("INSERT INTO friends(owner_id,name,archived,created_at,updated_at) VALUES(:user,'Fictional restore friend',0,UTC_TIMESTAMP(6),UTC_TIMESTAMP(6))")
+                .param("user",user).update();
+        long friend=jdbc.sql("SELECT id FROM friends WHERE owner_id=:user AND name='Fictional restore friend'")
+                .param("user",user).query(Long.class).single();
+        jdbc.sql("INSERT INTO expense_groups(owner_id,name,archived,created_at,updated_at) VALUES(:user,'Fictional restore group',0,UTC_TIMESTAMP(6),UTC_TIMESTAMP(6))")
+                .param("user",user).update();
+        long group=jdbc.sql("SELECT id FROM expense_groups WHERE owner_id=:user AND name='Fictional restore group'")
+                .param("user",user).query(Long.class).single();
+        jdbc.sql("INSERT INTO expense_group_members(group_id,friend_id,active,joined_at) VALUES(:group,:friend,1,UTC_TIMESTAMP(6))")
+                .param("group",group).param("friend",friend).update();
+        jdbc.sql("INSERT INTO shared_expenses(owner_id,group_id,title,amount,spent_at,split_mode,voided,created_at,updated_at) VALUES(:user,:group,'Fictional shared meal',10,UTC_TIMESTAMP(6),'EXACT',0,UTC_TIMESTAMP(6),UTC_TIMESTAMP(6))")
+                .param("user",user).param("group",group).update();
+        long expense=jdbc.sql("SELECT id FROM shared_expenses WHERE owner_id=:user AND title='Fictional shared meal'")
+                .param("user",user).query(Long.class).single();
+        jdbc.sql("INSERT INTO shared_expense_splits(shared_expense_id,participant_key,amount,created_at) VALUES(:expense,'OWNER',2,UTC_TIMESTAMP(6))")
+                .param("expense",expense).update();
+        jdbc.sql("INSERT INTO shared_expense_splits(shared_expense_id,friend_id,participant_key,amount,created_at) VALUES(:expense,:friend,:key,8,UTC_TIMESTAMP(6))")
+                .param("expense",expense).param("friend",friend).param("key","FRIEND:"+friend).update();
+        jdbc.sql("INSERT INTO group_settlements(owner_id,group_id,from_friend_id,amount,client_request_id,voided,settled_at,created_at) VALUES(:user,:group,:friend,3,:key,0,UTC_TIMESTAMP(6),UTC_TIMESTAMP(6))")
+                .param("user",user).param("group",group).param("friend",friend)
+                .param("key",UUID.randomUUID().toString()).update();
+        var image=new java.io.ByteArrayOutputStream();
+        javax.imageio.ImageIO.write(new java.awt.image.BufferedImage(1,1,java.awt.image.BufferedImage.TYPE_INT_RGB),"png",image);
+        jdbc.sql("INSERT INTO receipt_attachments(shared_expense_id,media_type,image) VALUES(:expense,'image/png',:image)")
+                .param("expense",expense).param("image",image.toByteArray()).update();
+        assertEquals(200,call("POST","/api/security/reauth",bearer(token),"{\"password\":\"Test-only-Password1!\"}").statusCode());
+        JsonNode backup=body(call("POST","/api/privacy/backup",bearer(token),json.writeValueAsString(Map.of("passphrase",passphrase))));
+        String previewInput=json.writeValueAsString(Map.of("passphrase",passphrase,"backup",backup));
+        jdbc.sql("DELETE FROM receipt_attachments WHERE shared_expense_id=:expense").param("expense",expense).update();
+        jdbc.sql("DELETE FROM group_settlements WHERE owner_id=:user").param("user",user).update();
+        jdbc.sql("DELETE FROM shared_expense_splits WHERE shared_expense_id=:expense").param("expense",expense).update();
+        jdbc.sql("DELETE FROM shared_expenses WHERE owner_id=:user").param("user",user).update();
+        jdbc.sql("DELETE FROM expense_group_members WHERE group_id=:group").param("group",group).update();
+        jdbc.sql("DELETE FROM expense_groups WHERE owner_id=:user").param("user",user).update();
+        jdbc.sql("DELETE FROM friends WHERE owner_id=:user").param("user",user).update();
+        jdbc.sql("DELETE FROM accounts WHERE user_id=:user").param("user",user).update();
+        JsonNode preview=body(call("POST","/api/privacy/backup/preview",bearer(token),previewInput));
+        assertTrue(preview.get("restoreAvailable").asBoolean(),preview.toString());
+        String restoreInput=json.writeValueAsString(Map.of("passphrase",passphrase,"backup",backup,
+                "restoreToken",preview.get("restoreToken").asText(),"confirmation","RESTORE MY EMPTY LEDGER"));
+        var restored=call("POST","/api/privacy/backup/restore",bearer(token),restoreInput);
+        assertEquals(200,restored.statusCode(),restored.body());
+        long newFriend=jdbc.sql("SELECT id FROM friends WHERE owner_id=:user AND name='Fictional restore friend'")
+                .param("user",user).query(Long.class).single();
+        long newGroup=jdbc.sql("SELECT id FROM expense_groups WHERE owner_id=:user AND name='Fictional restore group'")
+                .param("user",user).query(Long.class).single();
+        long newExpense=jdbc.sql("SELECT id FROM shared_expenses WHERE owner_id=:user AND group_id=:group")
+                .param("user",user).param("group",newGroup).query(Long.class).single();
+        assertNotEquals(friend,newFriend);assertNotEquals(group,newGroup);
+        assertEquals(1,jdbc.sql("SELECT COUNT(*) FROM shared_expense_splits WHERE shared_expense_id=:expense AND friend_id=:friend AND participant_key=:key AND amount=8")
+                .param("expense",newExpense).param("friend",newFriend).param("key","FRIEND:"+newFriend).query(Integer.class).single());
+        assertEquals(1,jdbc.sql("SELECT COUNT(*) FROM receipt_attachments WHERE shared_expense_id=:expense")
+                .param("expense",newExpense).query(Integer.class).single());
+        JsonNode balances=body(call("GET","/api/groups/"+newGroup+"/balances",bearer(token),null));
+        assertEquals(0,new java.math.BigDecimal("10.00").compareTo(new java.math.BigDecimal(balances.get("totalExpenses").asText())));
+        boolean found=false;for(JsonNode item:balances.get("balances"))if(item.get("friendId")!=null && item.get("friendId").asLong()==newFriend){
+            assertEquals(0,new java.math.BigDecimal("-5.00").compareTo(new java.math.BigDecimal(item.get("netBalance").asText())));found=true;}
+        assertTrue(found);
+        assertEquals("ALREADY_RESTORED",body(call("POST","/api/privacy/backup/restore",bearer(token),restoreInput)).get("status").asText());
+    }
+    @Test void encryptedUpiReviewRestoresOriginalEventIdDuplicateLinkAndReceipt() throws Exception {
+        long user=owner.getId();String passphrase="fictional UPI backup 123";
+        jdbc.sql("UPDATE accounts SET opening_balance=100,created_at=UTC_TIMESTAMP(6) WHERE id=:account")
+                .param("account",account).update();
+        String occurred=java.time.Instant.now().minusSeconds(60).toString();
+        String firstEvent=UUID.randomUUID().toString(),secondEvent=UUID.randomUUID().toString();
+        Map<String,Object> firstInput=Map.of("clientEventId",firstEvent,"direction","DEBIT","amount","6.25",
+                "sourcePackage","com.test.upi","referenceId","FIXTURE-UPI-123","occurredAt",occurred);
+        Map<String,Object> secondInput=Map.of("clientEventId",secondEvent,"direction","DEBIT","amount","6.25",
+                "sourcePackage","com.test.upi","referenceId","FIXTURE-UPI-123","occurredAt",occurred);
+        var first=call("POST","/api/upi/captures",bearer(token),json.writeValueAsString(firstInput));
+        assertEquals(201,first.statusCode());long oldFirst=body(first).get("id").asLong();
+        assertEquals(200,call("POST","/api/upi/review",bearer(token),json.writeValueAsString(Map.of(
+                "captureId",oldFirst,"action","CONFIRM","accountId",account))).statusCode());
+        var second=call("POST","/api/upi/captures",bearer(token),json.writeValueAsString(secondInput));
+        assertEquals(201,second.statusCode());long oldSecond=body(second).get("id").asLong();
+        assertEquals("POSSIBLE_DUPLICATE",body(second).get("status").asText());
+        var image=new java.io.ByteArrayOutputStream();
+        javax.imageio.ImageIO.write(new java.awt.image.BufferedImage(1,1,java.awt.image.BufferedImage.TYPE_INT_RGB),"png",image);
+        jdbc.sql("INSERT INTO receipt_attachments(upi_capture_id,media_type,image) VALUES(:capture,'image/png',:image)")
+                .param("capture",oldSecond).param("image",image.toByteArray()).update();
+        assertEquals(200,call("POST","/api/security/reauth",bearer(token),"{\"password\":\"Test-only-Password1!\"}").statusCode());
+        JsonNode backup=body(call("POST","/api/privacy/backup",bearer(token),json.writeValueAsString(Map.of("passphrase",passphrase))));
+        String previewInput=json.writeValueAsString(Map.of("passphrase",passphrase,"backup",backup));
+        jdbc.sql("DELETE FROM receipt_attachments WHERE upi_capture_id=:capture").param("capture",oldSecond).update();
+        jdbc.sql("DELETE FROM upi_captures WHERE user_id=:user").param("user",user).update();
+        jdbc.sql("DELETE FROM transactions WHERE user_id=:user").param("user",user).update();
+        jdbc.sql("DELETE FROM accounts WHERE user_id=:user").param("user",user).update();
+        JsonNode preview=body(call("POST","/api/privacy/backup/preview",bearer(token),previewInput));
+        assertTrue(preview.get("restoreAvailable").asBoolean(),preview.toString());
+        String restoreInput=json.writeValueAsString(Map.of("passphrase",passphrase,"backup",backup,
+                "restoreToken",preview.get("restoreToken").asText(),"confirmation","RESTORE MY EMPTY LEDGER"));
+        var restored=call("POST","/api/privacy/backup/restore",bearer(token),restoreInput);
+        assertEquals(200,restored.statusCode(),restored.body());
+        long newFirst=jdbc.sql("SELECT id FROM upi_captures WHERE user_id=:user AND client_event_id=:event")
+                .param("user",user).param("event",firstEvent).query(Long.class).single();
+        long newSecond=jdbc.sql("SELECT id FROM upi_captures WHERE user_id=:user AND client_event_id=:event")
+                .param("user",user).param("event",secondEvent).query(Long.class).single();
+        assertNotEquals(oldFirst,newFirst);assertNotEquals(oldSecond,newSecond);
+        assertEquals(newFirst,jdbc.sql("SELECT possible_duplicate_of_capture_id FROM upi_captures WHERE id=:id")
+                .param("id",newSecond).query(Long.class).single());
+        assertEquals(1,jdbc.sql("SELECT COUNT(*) FROM upi_captures u JOIN transactions t ON t.id=u.linked_transaction_id WHERE u.id=:capture AND u.status='CONFIRMED' AND t.user_id=:user AND t.payment_source='UPI'")
+                .param("capture",newFirst).param("user",user).query(Integer.class).single());
+        assertEquals(1,jdbc.sql("SELECT COUNT(*) FROM receipt_attachments WHERE upi_capture_id=:capture")
+                .param("capture",newSecond).query(Integer.class).single());
+        JsonNode restoredCapture=body(call("GET","/api/upi/captures/"+newFirst,bearer(token),null));
+        assertEquals(firstEvent,restoredCapture.get("clientEventId").asText());
+        assertEquals("com.test.upi",restoredCapture.get("sourcePackage").asText());
+        assertEquals("FIXTURE-UPI-123",restoredCapture.get("referenceId").asText());
+        assertEquals(0,new java.math.BigDecimal("6.25").compareTo(restoredCapture.get("amount").decimalValue()));
+        assertEquals(java.time.Instant.parse(occurred).truncatedTo(java.time.temporal.ChronoUnit.MICROS),
+                java.time.Instant.parse(restoredCapture.get("occurredAt").asText()));
+        JsonNode restoredPayment=body(call("GET","/api/transactions/"+restoredCapture.get("linkedTransactionId").asLong(),
+                bearer(token),null));
+        assertEquals(java.time.Instant.parse(occurred).truncatedTo(java.time.temporal.ChronoUnit.MICROS),
+                java.time.Instant.parse(restoredPayment.get("occurredAt").asText()));
+        var repeated=call("POST","/api/upi/captures",bearer(token),json.writeValueAsString(firstInput));
+        assertEquals(200,repeated.statusCode(),repeated.body());assertEquals(newFirst,body(repeated).get("id").asLong());
+        assertEquals(409,call("POST","/api/upi/review",bearer(token),json.writeValueAsString(Map.of(
+                "captureId",newFirst,"action","CONFIRM","accountId",jdbc.sql("SELECT id FROM accounts WHERE user_id=:user")
+                        .param("user",user).query(Long.class).single()))).statusCode());
+        assertEquals(0,new java.math.BigDecimal("93.75").compareTo(jdbc.sql("SELECT balance FROM accounts WHERE user_id=:user")
+                .param("user",user).query(java.math.BigDecimal.class).single()));
+        assertEquals("ALREADY_RESTORED",body(call("POST","/api/privacy/backup/restore",bearer(token),restoreInput)).get("status").asText());
     }
     @Test void localAccountDeletionRequiresReviewedImpactAndErasesOnlyDisposableOwner() throws Exception {
         long user=owner.getId();

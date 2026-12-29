@@ -19,7 +19,7 @@ class BackupValidationTests {
             "recurringOccurrences","friends","groups","groupMembers","sharedExpenses","sharedSplits",
             "groupSettlements","upiReviews","receipts","statementPostedRows"};
     private Map<String,Object> fixture(){Map<String,Object> data=new LinkedHashMap<>();
-        data.put("format","dhan-folio-user-export");data.put("version",2);
+        data.put("format","dhan-folio-user-export");data.put("version",4);
         data.put("profile",Map.of("email","demo@example.invalid"));data.put("exportedAt","2026-12-29T00:00:00Z");
         for(String section:SECTIONS)data.put(section,new ArrayList<Map<String,Object>>());
         return data;
@@ -29,11 +29,15 @@ class BackupValidationTests {
         return (List<Map<String,Object>>)data.get(section);
     }
     @Test void validEmptySnapshotHasAllSections(){assertEquals(21,validate(fixture()).size());
+        var previous=fixture();previous.put("version",2);assertEquals(21,validate(previous).size());
+        assertThrows(ResponseStatusException.class,()->restorable(coreWithVersion(2)));
+        assertThrows(ResponseStatusException.class,()->restorable(coreWithVersion(3)));
         var legacy=fixture();legacy.put("version",1);legacy.remove("statementPostedRows");
         assertEquals(21,validate(legacy).size());
         rows(legacy,"accounts").add(Map.of("id",1));
         assertThrows(ResponseStatusException.class,()->restorable(legacy));
     }
+    private Map<String,Object> coreWithVersion(int version){var data=core();data.put("version",version);return data;}
     @Test void duplicateIdsAndBrokenLinksFailClosed(){
         var duplicate=fixture();rows(duplicate,"accounts").add(Map.of("id",1));rows(duplicate,"accounts").add(Map.of("id",1));
         assertThrows(ResponseStatusException.class,()->validate(duplicate));
@@ -164,5 +168,71 @@ class BackupValidationTests {
         rows(valid,"statementPostedRows").get(0).put("row_hash","a".repeat(64));
         rows(valid,"receipts").get(0).put("image","not valid base64");
         assertThrows(ResponseStatusException.class,()->restorable(valid));
+    }
+    private Map<String,Object> groupHistory(){
+        var data=core();String when="2026-12-29T00:00:00Z";
+        rows(data,"friends").add(new LinkedHashMap<>(Map.of("id",11,"name","Fictional friend","archived",false,
+                "created_at",when,"updated_at",when)));
+        rows(data,"groups").add(new LinkedHashMap<>(Map.of("id",12,"name","Fictional group","archived",false,
+                "created_at",when,"updated_at",when)));
+        rows(data,"groupMembers").add(new LinkedHashMap<>(Map.of("id",13,"group_id",12,"friend_id",11,
+                "active",true,"joined_at",when)));
+        rows(data,"sharedExpenses").add(new LinkedHashMap<>(Map.ofEntries(Map.entry("id",14),Map.entry("group_id",12),
+                Map.entry("title","Fictional meal"),Map.entry("amount","12.50"),Map.entry("spent_at",when),
+                Map.entry("source_transaction_id",3),Map.entry("category_id",2),Map.entry("split_mode","EXACT"),
+                Map.entry("voided",false),Map.entry("created_at",when),Map.entry("updated_at",when))));
+        rows(data,"sharedSplits").add(new LinkedHashMap<>(Map.of("id",15,"shared_expense_id",14,
+                "participant_key","OWNER","amount","2.50","created_at",when)));
+        rows(data,"sharedSplits").add(new LinkedHashMap<>(Map.of("id",16,"shared_expense_id",14,
+                "friend_id",11,"participant_key","FRIEND:11","amount","10.00","created_at",when)));
+        rows(data,"groupSettlements").add(new LinkedHashMap<>(Map.of("id",17,"group_id",12,
+                "from_friend_id",11,"amount","4.00","settled_at",when,"voided",false,"created_at",when)));
+        return data;
+    }
+    @Test void sharedHistoryRequiresValidMembersSharesAndOutstandingDebt(){
+        assertDoesNotThrow(()->restorable(groupHistory()));
+        var wrongSum=groupHistory();rows(wrongSum,"sharedSplits").get(1).put("amount","11.00");
+        assertThrows(ResponseStatusException.class,()->restorable(wrongSum));
+        var wrongKey=groupHistory();rows(wrongKey,"sharedSplits").get(1).put("participant_key","FRIEND:99");
+        assertThrows(ResponseStatusException.class,()->restorable(wrongKey));
+        var overpaid=groupHistory();rows(overpaid,"groupSettlements").get(0).put("amount","11.00");
+        assertThrows(ResponseStatusException.class,()->restorable(overpaid));
+        var otherGroup=groupHistory();rows(otherGroup,"groupMembers").get(0).put("group_id",999);
+        assertThrows(ResponseStatusException.class,()->restorable(otherGroup));
+        var missingSource=groupHistory();rows(missingSource,"sharedExpenses").get(0).put("source_transaction_id",999);
+        assertThrows(ResponseStatusException.class,()->restorable(missingSource));
+    }
+    private Map<String,Object> upiHistory(){
+        var data=core();rows(data,"accounts").get(0).put("balance","85.00");
+        rows(data,"transactions").add(new LinkedHashMap<>(Map.of("id",21,"type","EXPENSE","amount","5.00",
+                "source_account_id",1,"payment_source","UPI","revision",0,
+                "occurred_at","2026-12-29T01:00:00Z","created_at","2026-12-29T01:00:00Z")));
+        rows(data,"upiReviews").add(new LinkedHashMap<>(Map.ofEntries(Map.entry("id",22),
+                Map.entry("client_event_id","11111111-1111-4111-8111-111111111111"),Map.entry("amount","5.00"),
+                Map.entry("direction","DEBIT"),Map.entry("occurred_at","2026-12-29T01:00:00Z"),
+                Map.entry("received_at","2026-12-29T01:01:00Z"),Map.entry("reference_id","TEST123"),
+                Map.entry("confirmed_reference_id","TEST123"),Map.entry("status","CONFIRMED"),
+                Map.entry("reviewed_at","2026-12-29T01:02:00Z"),Map.entry("linked_transaction_id",21),
+                Map.entry("source_package","fictional.app"))));
+        var possible=new LinkedHashMap<String,Object>(Map.ofEntries(Map.entry("id",23),
+                Map.entry("client_event_id","22222222-2222-4222-8222-222222222222"),Map.entry("amount","5.00"),
+                Map.entry("direction","DEBIT"),Map.entry("occurred_at","2026-12-29T01:00:00Z"),
+                Map.entry("received_at","2026-12-29T01:03:00Z"),Map.entry("status","POSSIBLE_DUPLICATE"),
+                Map.entry("possible_duplicate_of_capture_id",22),Map.entry("source_package","fictional.app")));
+        possible.put("confirmed_reference_id",null);rows(data,"upiReviews").add(possible);
+        return data;
+    }
+    @Test void upiRestoreRequiresOriginalEventIdsAndConfirmedTransactionLinks(){
+        assertDoesNotThrow(()->restorable(upiHistory()));
+        var old=upiHistory();old.put("version",3);
+        assertThrows(ResponseStatusException.class,()->restorable(old));
+        var sameEvent=upiHistory();rows(sameEvent,"upiReviews").get(1).put("client_event_id","11111111-1111-4111-8111-111111111111");
+        assertThrows(ResponseStatusException.class,()->restorable(sameEvent));
+        var brokenLink=upiHistory();rows(brokenLink,"upiReviews").get(0).put("linked_transaction_id",999);
+        assertThrows(ResponseStatusException.class,()->restorable(brokenLink));
+        var wrongReference=upiHistory();rows(wrongReference,"upiReviews").get(0).put("confirmed_reference_id","OTHER");
+        assertThrows(ResponseStatusException.class,()->restorable(wrongReference));
+        var missingCapture=upiHistory();rows(missingCapture,"upiReviews").clear();
+        assertThrows(ResponseStatusException.class,()->restorable(missingCapture));
     }
 }
