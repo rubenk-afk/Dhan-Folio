@@ -247,7 +247,8 @@ public class AnalyticsService {
                 .param("end", java.time.LocalDateTime.ofInstant(end, java.time.ZoneOffset.UTC))
                 .query((row, n) -> {
                     BigDecimal amount=row.getBigDecimal(1), share=row.getBigDecimal(4);
-                    if (share==null) return amount;
+                    if (row.getBigDecimal(3)==null) return amount;
+                    if (share==null) return BigDecimal.ZERO;
                     return amount.multiply(share).divide(row.getBigDecimal(3),2,java.math.RoundingMode.HALF_UP)
                             .min(share);
                 }).list();

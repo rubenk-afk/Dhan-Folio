@@ -65,6 +65,81 @@ class FinancialIntegrityTests extends MySqlIntegrationTest {
         assertEquals("0.00",receiptReport.personalCost().purchasePeriodRefunds());
     }
 
+    @Test void personalShareBudgetReplacesLinkedCashAndRecalculatesRolloverAfterRefund() {
+        var month=java.time.YearMonth.now(java.time.ZoneId.of("Asia/Kolkata"));
+        var previous=month.minusMonths(1);
+        Long category=expenseCategory();
+        tx.executeWithoutResult(s->em.find(Account.class,bank).setBalance(new BigDecimal("5000")));
+        budget(category,previous,"2000",RolloverMode.NONE,null,null);
+        budget(category,month,"1000",RolloverMode.FULL,null,null);
+        var purchase=payment(TransactionType.EXPENSE,"1200",bank,null);
+        purchase.setCategoryId(category);
+        purchase.setOccurredAt(previous.atDay(12).atTime(12,0)
+                .atZone(java.time.ZoneId.of("Asia/Kolkata")).toInstant());
+        Long id=transactions.createTransaction(user,purchase);
+        expenses.createExpense(user,group,new CreateSharedExpenseRequest("Group meal",null,
+                new BigDecimal("1200"),null,id,purchase.getOccurredAt(),SharedSplitMode.EXACT,
+                List.of(new SharedExpenseParticipantRequest(null,new BigDecimal("400")),
+                        new SharedExpenseParticipantRequest(friend,new BigDecimal("800")))));
+        var cash=budgets.getMonthlyBudgets(user,previous.getYear(),previous.getMonthValue()).getFirst();
+        assertEquals("CASH_BASED",cash.getSpendingBasis());
+        assertEquals("1200.00",cash.getExactSpent());
+        tx.executeWithoutResult(s->em.find(User.class,user).preferences("PERSONAL_SHARE",false));
+        var share=budgets.getMonthlyBudgets(user,previous.getYear(),previous.getMonthValue()).getFirst();
+        assertEquals("PERSONAL_SHARE",share.getSpendingBasis());
+        assertEquals("400.00",share.getExactGross());
+        assertEquals("400.00",share.getExactSpent());
+        assertEquals("1600.00",budgets.getMonthlyBudgets(user,month.getYear(),month.getMonthValue())
+                .getFirst().getExactCarryIn());
+        refunds.createRefund(user,id,refund("300"));
+        var after=budgets.getMonthlyBudgets(user,previous.getYear(),previous.getMonthValue()).getFirst();
+        assertEquals("100.00",after.getExactRefunded());
+        assertEquals("300.00",after.getExactSpent());
+        assertEquals("1700.00",budgets.getMonthlyBudgets(user,month.getYear(),month.getMonthValue())
+                .getFirst().getExactCarryIn());
+        assertEquals("300.00",analytics.report(user,month.getYear(),month.getMonthValue()).refunds());
+        assertEquals("0.00",budgets.getMonthlyBudgets(other,month.getYear(),month.getMonthValue())
+                .stream().findFirst().map(BudgetResponse::getExactSpent).orElse("0.00"));
+    }
+
+    @Test void categorizedFriendPaidBillUsesOwnerShareOnlyInPersonalBudget() {
+        var month=java.time.YearMonth.now(java.time.ZoneId.of("Asia/Kolkata"));
+        Long category=expenseCategory();
+        budget(category,month,"100",RolloverMode.NONE,null,null);
+        expenses.createExpense(user,group,new CreateSharedExpenseRequest("Taxi",null,
+                new BigDecimal("30"),friend,null,null,SharedSplitMode.EQUAL,
+                List.of(new SharedExpenseParticipantRequest(null,null),
+                        new SharedExpenseParticipantRequest(friend,null))));
+        assertEquals("0.00",budgets.getMonthlyBudgets(user,month.getYear(),month.getMonthValue())
+                .getFirst().getExactSpent());
+        // A category is required before an unlinked bill can affect its budget.
+        expenses.createExpense(user,group,new CreateSharedExpenseRequest("Dinner",null,
+                new BigDecimal("40"),friend,null,null,SharedSplitMode.EQUAL,
+                List.of(new SharedExpenseParticipantRequest(null,null),
+                        new SharedExpenseParticipantRequest(friend,null)),category));
+        tx.executeWithoutResult(s->em.find(User.class,user).preferences("PERSONAL_SHARE",false));
+        assertEquals("20.00",budgets.getMonthlyBudgets(user,month.getYear(),month.getMonthValue())
+                .getFirst().getExactSpent());
+    }
+
+    @Test void friendOnlyLinkedBillAndRefundDoNotBecomeOwnersPersonalCost() {
+        var month=java.time.YearMonth.now(java.time.ZoneId.of("Asia/Kolkata"));
+        Long category=expenseCategory();
+        budget(category,month,"100",RolloverMode.NONE,null,null);
+        var purchase=payment(TransactionType.EXPENSE,"60",bank,null);
+        purchase.setCategoryId(category);
+        Long id=transactions.createTransaction(user,purchase);
+        expenses.createExpense(user,group,new CreateSharedExpenseRequest("Friend meal",null,
+                new BigDecimal("60"),null,id,null,SharedSplitMode.EQUAL,
+                List.of(new SharedExpenseParticipantRequest(friend,null))));
+        refunds.createRefund(user,id,refund("20"));
+        tx.executeWithoutResult(s->em.find(User.class,user).preferences("PERSONAL_SHARE",false));
+        var result=budgets.getMonthlyBudgets(user,month.getYear(),month.getMonthValue()).getFirst();
+        assertEquals("0.00",result.getExactSpent());
+        assertEquals("0.00",result.getExactRefunded());
+        assertEquals("0.00",analytics.report(user,month.getYear(),month.getMonthValue()).personalCost().net());
+    }
+
     @Test void friendPaidSharedCostAddsOnlyOwnerShareWithoutChangingCashLedger() {
         var month=java.time.YearMonth.now(java.time.ZoneId.of("Asia/Kolkata"));
         expenses.createExpense(user,group,new CreateSharedExpenseRequest("Taxi",null,

@@ -32,6 +32,9 @@ public class BudgetResponse {
     private BigDecimal projectedSpending=BigDecimal.ZERO;
     private BigDecimal dailyAllowance=BigDecimal.ZERO;
     private String pacingStatus="ON_TRACK";
+    private String spendingBasis="CASH_BASED";
+    public void setSpendingBasis(String basis) { spendingBasis=basis; }
+    public String getSpendingBasis() { return spendingBasis; }
     public void setPlanning(String mode,java.time.LocalDate start,java.time.LocalDate end,
             BigDecimal carry,BigDecimal effective,BigDecimal planned,BigDecimal projected,BigDecimal daily,String pacing) {
         rolloverMode=mode;periodStart=start;periodEnd=end;carryIn=carry;

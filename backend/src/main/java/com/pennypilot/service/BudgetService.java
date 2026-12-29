@@ -27,6 +27,7 @@ import java.time.Instant;
 import java.time.YearMonth;
 import java.time.ZoneId;
 import java.util.List;
+import org.springframework.jdbc.core.simple.JdbcClient;
 
 @Service
 public class BudgetService {
@@ -39,19 +40,21 @@ public class BudgetService {
     private final UserRepository userRepository;
     private final TransactionRepository transactionRepository;
     private final RefundRepository refundRepository;
+    private final JdbcClient jdbc;
 
     public BudgetService(
             BudgetRepository budgetRepository,
             CategoryRepository categoryRepository,
             UserRepository userRepository,
             TransactionRepository transactionRepository,
-            RefundRepository refundRepository) {
+            RefundRepository refundRepository, JdbcClient jdbc) {
 
         this.budgetRepository = budgetRepository;
         this.categoryRepository = categoryRepository;
         this.userRepository = userRepository;
         this.transactionRepository = transactionRepository;
         this.refundRepository = refundRepository;
+        this.jdbc = jdbc;
     }
 
     // ==========================================
@@ -236,6 +239,8 @@ public class BudgetService {
     }
     private BudgetResponse calculate(Long userId,Budget target) {
         Long categoryId=target.getCategory().getId();
+        boolean personalShare="PERSONAL_SHARE".equals(userRepository.findById(userId)
+                .orElseThrow().getReimbursementMode());
         BigDecimal previousRemaining=BigDecimal.ZERO;
         YearMonth previousMonth=null;
         for(Budget budget:budgetRepository.findByUser_IdAndCategory_IdOrderByYearAscMonthAsc(userId,categoryId)) {
@@ -247,6 +252,11 @@ public class BudgetService {
             // Budget cost belongs to the purchase period; the cash report still shows the receipt date.
             BigDecimal refunded=zeroIfNull(refundRepository.sumRefundsByOriginalPurchaseRange(
                     userId,categoryId,period.start(),period.end()));
+            if(personalShare) {
+                gross=gross.subtract(linkedFullCost(userId,categoryId,period))
+                        .add(ownerShareCost(userId,categoryId,period));
+                refunded=personalRefunds(userId,categoryId,period);
+            }
             BigDecimal spent=gross.subtract(refunded);
             BigDecimal carry=BigDecimal.ZERO;
             if(previousMonth!=null && previousMonth.plusMonths(1).equals(current)) {
@@ -276,11 +286,66 @@ public class BudgetService {
                 response.setPlanning(budget.getRolloverMode().name(),period.first(),period.last(),
                         carry,effective,budget.getPlannedAmount(),projected,daily,
                         elapsed==total?"COMPLETE":projected.compareTo(effective)>0?"OVER_BUDGET":"ON_TRACK");
+                response.setSpendingBasis(personalShare?"PERSONAL_SHARE":"CASH_BASED");
                 return response;
             }
             previousMonth=current;previousRemaining=remaining;
         }
         throw new ResponseStatusException(HttpStatus.NOT_FOUND,"Budget not found");
+    }
+
+    private java.time.LocalDateTime utc(Instant instant) {
+        return java.time.LocalDateTime.ofInstant(instant,java.time.ZoneOffset.UTC);
+    }
+
+    // Linked payments are already in the cash ledger. Replace each full payment with the
+    // owner's split; unlinked friend-paid bills add the owner's cost without moving cash.
+    private BigDecimal linkedFullCost(Long userId,Long categoryId,Window period) {
+        return zeroIfNull(jdbc.sql("""
+                SELECT SUM(e.amount) FROM shared_expenses e
+                JOIN transactions t ON t.id=e.source_transaction_id AND t.user_id=e.owner_id
+                WHERE e.owner_id=:user AND e.voided=0
+                  AND t.category_id=:category AND t.type='EXPENSE'
+                  AND t.occurred_at>=:start AND t.occurred_at<:end
+                """).param("user",userId).param("category",categoryId)
+                .param("start",utc(period.start())).param("end",utc(period.end()))
+                .query(BigDecimal.class).optional().orElse(null));
+    }
+
+    private BigDecimal ownerShareCost(Long userId,Long categoryId,Window period) {
+        return zeroIfNull(jdbc.sql("""
+                SELECT SUM(s.amount) FROM shared_expenses e
+                JOIN shared_expense_splits s ON s.shared_expense_id=e.id AND s.participant_key='OWNER'
+                LEFT JOIN transactions t ON t.id=e.source_transaction_id AND t.user_id=e.owner_id
+                WHERE e.owner_id=:user AND e.voided=0
+                  AND ((e.source_transaction_id IS NULL AND e.category_id=:category)
+                       OR (t.category_id=:category AND t.type='EXPENSE'))
+                  AND COALESCE(t.occurred_at,e.spent_at)>=:start
+                  AND COALESCE(t.occurred_at,e.spent_at)<:end
+                """).param("user",userId).param("category",categoryId)
+                .param("start",utc(period.start())).param("end",utc(period.end()))
+                .query(BigDecimal.class).optional().orElse(null));
+    }
+
+    private BigDecimal personalRefunds(Long userId,Long categoryId,Window period) {
+        var rows=jdbc.sql("""
+                SELECT SUM(r.amount),e.amount,s.amount FROM refunds r
+                JOIN transactions t ON t.id=r.original_transaction_id AND t.user_id=r.user_id
+                LEFT JOIN shared_expenses e ON e.source_transaction_id=t.id AND e.owner_id=:user AND e.voided=0
+                LEFT JOIN shared_expense_splits s ON s.shared_expense_id=e.id AND s.participant_key='OWNER'
+                WHERE r.user_id=:user AND t.category_id=:category
+                  AND t.occurred_at>=:start AND t.occurred_at<:end
+                GROUP BY t.id,e.amount,s.amount
+                """).param("user",userId).param("category",categoryId)
+                .param("start",utc(period.start())).param("end",utc(period.end()))
+                .query((row,n)->{
+                    BigDecimal amount=row.getBigDecimal(1), full=row.getBigDecimal(2), share=row.getBigDecimal(3);
+                    if(full==null) return amount;
+                    if(share==null) return BigDecimal.ZERO;
+                    return amount.multiply(share)
+                            .divide(full,2,RoundingMode.HALF_UP).min(share);
+                }).list();
+        return rows.stream().reduce(BigDecimal.ZERO,BigDecimal::add);
     }
 
     // ==========================================

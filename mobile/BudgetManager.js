@@ -90,6 +90,7 @@ export default function BudgetManager({token,currency,hidden,run,busy,close,back
         <Text style={s.title}>{Math.floor(period/12)} / {String(period%12+1).padStart(2,'0')}</Text>
         {action('Next month',()=>run(()=>load(period+1)),period>=2100*12+11)}</View>
       <Text style={s.section}>Budgets</Text>
+      {budgets?.length>0 && <Text style={s.muted}>{budgets[0].spendingBasis==='PERSONAL_SHARE'?'Spent uses your share of linked and categorized group bills; refunds reduce the original purchase period.':'Spent uses cash paid from your accounts; refunds reduce the original purchase period.'}</Text>}
       {budgets===null ? action('Load budgets',()=>run(()=>load())) : !budgets.length && <Text style={s.muted}>Choose an expense category below to set its first limit this month.</Text>}
       {budgets?.map(b=><View key={b.id} style={s.item}><Text style={s.title}>{b.categoryName}</Text>
         <Text style={s.muted}>Limit {money(b.exactLimit)} · Spent {money(b.exactSpent)}</Text>

@@ -38,8 +38,9 @@ export default function GroupBook({token,currency,hidden,run,busy,close,backLabe
   const people=[owner,...(book?.members || []).map(m=>({id:m.friendId,name:m.friendName}))];
   function startBill(){
     run(async()=>{
-      const transactions=await call('transactions');
+      const [transactions,categories]=await Promise.all([call('transactions'),call('categories')]);
       setForm({kind:'bill',title:'',amount:'',payer:null,mode:'EQUAL',ids:people.map(p=>p.id),values:{},source:null,
+        category:null,categories:categories.filter(c=>c.type==='EXPENSE' && !c.archived),
         purchases:transactions.filter(t=>t.type==='EXPENSE')});
     });
   }
@@ -61,7 +62,7 @@ export default function GroupBook({token,currency,hidden,run,busy,close,backLabe
     });
     try{
       await call(book.path+'/expenses',{title:form.title.trim(),amount,paidByFriendId:form.payer,sourceTransactionId:form.source,
-        splitMode:form.mode,participants});
+        categoryId:form.source?null:form.category,splitMode:form.mode,participants});
     }catch(e){
       if(e.status===0 || e.status>=500){setForm(null);throw Error('Bill save unconfirmed. Refresh group history before entering it again.');}
       if(e.status===400) throw Error('Check the split. Exact amounts must equal the bill, percentages must total 100, and each share must be at least 0.01.');
@@ -94,6 +95,11 @@ export default function GroupBook({token,currency,hidden,run,busy,close,backLabe
     {form.payer===null && <><Text style={s.field}>Link an existing personal expense (optional)</Text>
       {form.source!==null && action('Remove link',()=>edit({source:null}))}
       {form.purchases.filter(t=>t.exactAmount===decimal(form.amount)).map(t=><View key={t.id}>{action((form.source===t.id?'✓ ':'')+t.description+' · #'+t.id,()=>edit({source:t.id}))}</View>)}</>}
+    <Text style={s.field}>Expense category</Text>
+    {form.source!==null?<Text style={s.muted}>Uses the linked transaction's category for budgets.</Text>:<>
+      {action((form.category===null?'✓ ':'')+'No category',()=>edit({category:null}))}
+      {form.categories.map(c=><View key={c.id}>{action((form.category===c.id?'✓ ':'')+c.name,()=>edit({category:c.id}))}</View>)}
+    </>}
     <Text style={s.field}>Split method</Text>{Object.entries(modes).map(([id,label])=><View key={id}>{action((id===form.mode?'✓ ':'')+label,()=>edit({mode:id}))}</View>)}
     <Text style={s.field}>Who shares this bill?</Text>{people.map(p=>{
       const included=form.ids.includes(p.id);
