@@ -140,6 +140,85 @@ class FinancialIntegrityTests extends MySqlIntegrationTest {
         assertEquals("0.00",analytics.report(user,month.getYear(),month.getMonthValue()).personalCost().net());
     }
 
+    @Test void matchedRepaymentReceivedAcrossMonthsPreservesCashAndPurchaseCost() {
+        var month=java.time.YearMonth.now(java.time.ZoneId.of("Asia/Kolkata"));
+        var previous=month.minusMonths(1);
+        tx.executeWithoutResult(s->em.find(Account.class,bank).setBalance(new BigDecimal("1000")));
+        var purchase=payment(TransactionType.EXPENSE,"60",bank,null);
+        purchase.setOccurredAt(previous.atDay(12).atTime(12,0)
+                .atZone(java.time.ZoneId.of("Asia/Kolkata")).toInstant());
+        Long purchaseId=transactions.createTransaction(user,purchase);
+        expenses.createExpense(user,group,new CreateSharedExpenseRequest("Lunch",null,
+                new BigDecimal("60"),null,purchaseId,purchase.getOccurredAt(),SharedSplitMode.EXACT,
+                List.of(new SharedExpenseParticipantRequest(null,new BigDecimal("20")),
+                        new SharedExpenseParticipantRequest(friend,new BigDecimal("40")))));
+        var settlement=settlements.createSettlement(user,group,settlement(UUID.randomUUID(),"40",Instant.now()));
+        Long receipt=transactions.createTransaction(user,payment(TransactionType.INCOME,"40",null,bank));
+        amount("980",money(bank));
+        var matched=settlements.matchCash(user,group,settlement.id(),new MatchGroupSettlementRequest(receipt,0L));
+        assertEquals(receipt,matched.linkedTransactionId());
+        assertEquals(receipt,settlements.matchCash(user,group,settlement.id(),
+                new MatchGroupSettlementRequest(receipt,0L)).linkedTransactionId());
+        amount("980",money(bank));
+        var purchaseReport=analytics.report(user,previous.getYear(),previous.getMonthValue());
+        assertEquals("20.00",purchaseReport.personalCost().net());
+        var receiptReport=analytics.report(user,month.getYear(),month.getMonthValue());
+        assertEquals("40.00",receiptReport.income());
+        assertEquals("40.00",receiptReport.reimbursements().received());
+        assertEquals("0.00",receiptReport.reimbursements().paid());
+        assertEquals("0.00",receiptReport.personalCost().net());
+        status(409,()->transactions.trash(user,receipt,new TransactionMutationRequest(0L,UUID.randomUUID())));
+        status(409,()->settlements.voidSettlement(user,group,settlement.id()));
+        settlements.unlinkCash(user,group,settlement.id());
+        assertNull(settlements.getSettlement(user,group,settlement.id()).linkedTransactionId());
+        amount("980",money(bank));
+    }
+
+    @Test void matchedOwnerRepaymentDoesNotCountTwiceAsPersonalCost() {
+        var month=java.time.YearMonth.now(java.time.ZoneId.of("Asia/Kolkata"));
+        var previous=month.minusMonths(1);
+        expenses.createExpense(user,group,new CreateSharedExpenseRequest("Friend-paid taxi",null,
+                new BigDecimal("50"),friend,null,previous.atDay(12).atTime(12,0)
+                .atZone(java.time.ZoneId.of("Asia/Kolkata")).toInstant(),SharedSplitMode.EQUAL,
+                List.of(new SharedExpenseParticipantRequest(null,null),
+                        new SharedExpenseParticipantRequest(friend,null))));
+        var settlement=settlements.createSettlement(user,group,
+                new CreateGroupSettlementRequest(UUID.randomUUID(),null,friend,new BigDecimal("25"),null,null));
+        Long cash=transactions.createTransaction(user,payment(TransactionType.EXPENSE,"25",bank,null));
+        assertEquals("25.00",analytics.report(user,month.getYear(),month.getMonthValue()).personalCost().net());
+        settlements.matchCash(user,group,settlement.id(),new MatchGroupSettlementRequest(cash,0L));
+        var report=analytics.report(user,month.getYear(),month.getMonthValue());
+        assertEquals("25.00",report.grossSpending());
+        assertEquals("25.00",report.reimbursements().paid());
+        assertEquals("0.00",report.personalCost().net());
+        assertEquals("25.00",analytics.report(user,previous.getYear(),previous.getMonthValue()).personalCost().net());
+        amount("75",money(bank));
+        Long wrong=transactions.createTransaction(user,payment(TransactionType.EXPENSE,"24",bank,null));
+        status(409,()->settlements.matchCash(user,group,settlement.id(),new MatchGroupSettlementRequest(wrong,0L)));
+        amount("51",money(bank));
+    }
+
+    @Test void cashMatchingRejectsStaleForeignWrongAmountAndDuplicateEntries() {
+        expenses.createExpense(user,group,new CreateSharedExpenseRequest("Two repayments",null,
+                new BigDecimal("40"),null,null,null,SharedSplitMode.EQUAL,
+                List.of(new SharedExpenseParticipantRequest(null,null),
+                        new SharedExpenseParticipantRequest(friend,null))));
+        var first=settlements.createSettlement(user,group,settlement(UUID.randomUUID(),"10",Instant.now()));
+        var second=settlements.createSettlement(user,group,settlement(UUID.randomUUID(),"10",Instant.now()));
+        Long cash=transactions.createTransaction(user,payment(TransactionType.INCOME,"10",null,bank));
+        Long wrong=transactions.createTransaction(user,payment(TransactionType.INCOME,"11",null,bank));
+        Long foreign=transactions.createTransaction(other,payment(TransactionType.INCOME,"10",null,foreignAccount));
+        amount("121",money(bank));
+        status(409,()->settlements.matchCash(user,group,first.id(),new MatchGroupSettlementRequest(cash,1L)));
+        status(409,()->settlements.matchCash(user,group,first.id(),new MatchGroupSettlementRequest(wrong,0L)));
+        status(404,()->settlements.matchCash(user,group,first.id(),new MatchGroupSettlementRequest(foreign,0L)));
+        status(404,()->settlements.matchCash(other,group,first.id(),new MatchGroupSettlementRequest(cash,0L)));
+        assertNull(settlements.getSettlement(user,group,first.id()).linkedTransactionId());
+        settlements.matchCash(user,group,first.id(),new MatchGroupSettlementRequest(cash,0L));
+        status(409,()->settlements.matchCash(user,group,second.id(),new MatchGroupSettlementRequest(cash,0L)));
+        amount("121",money(bank));
+    }
+
     @Test void friendPaidSharedCostAddsOnlyOwnerShareWithoutChangingCashLedger() {
         var month=java.time.YearMonth.now(java.time.ZoneId.of("Asia/Kolkata"));
         expenses.createExpense(user,group,new CreateSharedExpenseRequest("Taxi",null,

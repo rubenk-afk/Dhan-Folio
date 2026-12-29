@@ -36,6 +36,11 @@ export default function MonthlyReport({token,currency,hidden,run,busy,close,back
       <Text style={s.section}>Cash flow</Text>
       {summary.map(([label,key])=><View key={key} style={[s.item,spread]}><Text style={s.title}>{label}</Text><Text>{money(report[key])}</Text></View>)}
       <Text style={s.field}>Savings rate · {hidden?'••••':report.savingsRate===null?'Unavailable (no income)':report.savingsRate+'%'}</Text>
+      {report.reimbursements && <>
+        <Text style={s.section}>Matched group repayments</Text>
+        <Text style={s.muted}>These are already included in cash income or spending above. Matching an existing entry never moves money again. A payment to a friend is excluded from your personal cost because the bill already records your share.</Text>
+        {[['Received','received'],['Paid','paid']].map(([label,key])=><View key={key} style={[s.item,spread]}><Text style={s.title}>{label}</Text><Text>{money(report.reimbursements[key])}</Text></View>)}
+      </>}
       {report.personalCost && <>
         <Text style={s.section}>Your share · purchase month</Text>
         <Text style={s.muted}>Shared costs use your split. Refunds follow the original purchase month. Settlements clear debts and do not add spending.</Text>

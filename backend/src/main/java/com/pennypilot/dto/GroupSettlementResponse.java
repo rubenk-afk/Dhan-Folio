@@ -22,7 +22,8 @@ public record GroupSettlementResponse(
         String note,
 
         Instant settledAt,
-        Instant createdAt
+        Instant createdAt,
+        Long linkedTransactionId
 
 ) {
     public String getExactAmount() { return amount.setScale(2).toPlainString(); }

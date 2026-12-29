@@ -4,10 +4,14 @@ package com.pennypilot.service;
 import com.pennypilot.dto.CreateGroupSettlementRequest;
 import com.pennypilot.dto.GroupBalanceResponse;
 import com.pennypilot.dto.GroupSettlementResponse;
+import com.pennypilot.dto.MatchGroupSettlementRequest;
 
 import com.pennypilot.entity.ExpenseGroup;
 import com.pennypilot.entity.Friend;
 import com.pennypilot.entity.GroupSettlement;
+import com.pennypilot.entity.Transaction;
+import com.pennypilot.entity.TransactionType;
+import com.pennypilot.entity.User;
 
 import com.pennypilot.repository.FriendRepository;
 import com.pennypilot.repository.GroupSettlementRepository;
@@ -301,6 +305,9 @@ public class GroupSettlementService {
                         settlementId
                 );
 
+        if(settlement.getLinkedTransaction()!=null)
+            throw conflict("Unlink the reviewed cash entry before voiding this repayment");
+
         // Soft delete.
         // Preserve settlement history.
         settlement.setVoided(true);
@@ -309,6 +316,56 @@ public class GroupSettlementService {
         // settlements from outstanding balances.
         //
         // This does not reverse a real bank payment.
+    }
+
+    /** Classify one existing manual cash movement. This never posts a second ledger movement. */
+    @Transactional
+    public GroupSettlementResponse matchCash(Long userId,Long groupId,Long settlementId,
+                                             MatchGroupSettlementRequest request) {
+        User user=entityManager.find(User.class,userId,LockModeType.PESSIMISTIC_WRITE);
+        if(user==null)throw new ResponseStatusException(HttpStatus.UNAUTHORIZED);
+        findOwnedGroup(userId,groupId,true);
+        GroupSettlement settlement=findOwnedSettlement(userId,groupId,settlementId);
+        if(request.transactionId()==null || request.expectedRevision()==null)throw badRequest("Choose a reviewed cash entry");
+        Transaction transaction=entityManager.find(Transaction.class,request.transactionId(),LockModeType.PESSIMISTIC_WRITE);
+        if(transaction==null || !transaction.getUser().getId().equals(userId))
+            throw new ResponseStatusException(HttpStatus.NOT_FOUND,"Cash entry not found");
+        if(transaction.getRevision()!=request.expectedRevision())throw conflict("Cash entry changed; review it again");
+        if(settlement.getLinkedTransaction()!=null) {
+            if(settlement.getLinkedTransaction().getId().equals(transaction.getId()))return toResponse(settlement);
+            throw conflict("Repayment is already matched to another cash entry");
+        }
+        TransactionType required=settlement.getToFriend()==null?TransactionType.INCOME:
+                settlement.getFromFriend()==null?TransactionType.EXPENSE:null;
+        if(required==null)throw conflict("A repayment between two friends cannot use your account entry");
+        if(transaction.getType()!=required || transaction.getAmount().compareTo(settlement.getAmount())!=0 ||
+                transaction.getCategory()!=null || !"MANUAL".equals(transaction.getPaymentSource()) ||
+                transaction.getDeletedAt()!=null)
+            throw conflict("Choose an uncategorized manual cash entry of the same direction and exact amount");
+        var account=required==TransactionType.INCOME?transaction.getDestinationAccount():transaction.getSourceAccount();
+        if(account==null || !user.getLedgerCurrency().equals(account.getCurrency()))
+            throw conflict("Choose an entry in your ledger currency");
+        for(String table:List.of("refunds WHERE original_transaction_id=:id",
+                "shared_expenses WHERE source_transaction_id=:id",
+                "upi_captures WHERE linked_transaction_id=:id",
+                "recurring_occurrences WHERE transaction_id=:id",
+                "group_settlements WHERE linked_transaction_id=:id")) {
+            Number count=(Number)entityManager.createNativeQuery("SELECT COUNT(*) FROM "+table)
+                    .setParameter("id",transaction.getId()).getSingleResult();
+            if(count.longValue()>0)throw conflict("Cash entry is already linked to another financial record");
+        }
+        settlement.setLinkedTransaction(transaction);
+        entityManager.flush();
+        return toResponse(settlement);
+    }
+
+    @Transactional
+    public void unlinkCash(Long userId,Long groupId,Long settlementId) {
+        User user=entityManager.find(User.class,userId,LockModeType.PESSIMISTIC_WRITE);
+        if(user==null)throw new ResponseStatusException(HttpStatus.UNAUTHORIZED);
+        findOwnedGroup(userId,groupId,true);
+        GroupSettlement settlement=findOwnedSettlement(userId,groupId,settlementId);
+        settlement.setLinkedTransaction(null);
     }
 
     // ==========================================
@@ -540,7 +597,8 @@ public class GroupSettlementService {
                 settlement.getAmount(),
                 settlement.getNote(),
                 settlement.getSettledAt(),
-                settlement.getCreatedAt()
+                settlement.getCreatedAt(),
+                settlement.getLinkedTransaction()==null?null:settlement.getLinkedTransaction().getId()
         );
     }
 }

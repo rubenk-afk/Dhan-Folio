@@ -47,7 +47,8 @@ public class EncryptedBackupService {
             Map.entry("groupMembers",Map.of("group_id","groups","friend_id","friends")),
             Map.entry("sharedExpenses",Map.of("group_id","groups","paid_by_friend_id","friends","source_transaction_id","transactions","category_id","categories")),
             Map.entry("sharedSplits",Map.of("shared_expense_id","sharedExpenses","friend_id","friends")),
-            Map.entry("groupSettlements",Map.of("group_id","groups","from_friend_id","friends","to_friend_id","friends")),
+            Map.entry("groupSettlements",Map.of("group_id","groups","from_friend_id","friends","to_friend_id","friends",
+                    "linked_transaction_id","transactions")),
             Map.entry("upiReviews",Map.of("linked_transaction_id","transactions","possible_duplicate_of_capture_id","upiReviews")),
             Map.entry("receipts",Map.of("transaction_id","transactions","shared_expense_id","sharedExpenses","upi_capture_id","upiReviews")),
             Map.entry("statementPostedRows",Map.of("account_id","accounts","transaction_id","transactions"))
@@ -134,7 +135,8 @@ public class EncryptedBackupService {
     static Map<String,Integer> validate(JsonNode root){
         if(root==null || !root.isObject() || !"dhan-folio-user-export".equals(root.path("format").asText()) ||
                 (root.path("version").asInt()!=1 && root.path("version").asInt()!=2 &&
-                        root.path("version").asInt()!=3 && root.path("version").asInt()!=4) ||
+                        root.path("version").asInt()!=3 && root.path("version").asInt()!=4 &&
+                        root.path("version").asInt()!=5) ||
                 !root.path("profile").isObject() ||
                 root.path("profile").path("email").asText().isBlank() || root.path("exportedAt").asText().isBlank())throw bad();
         try{Instant.parse(root.path("exportedAt").asText());}catch(Exception invalid){throw bad();}

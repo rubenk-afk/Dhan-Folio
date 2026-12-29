@@ -64,7 +64,7 @@ public class BackupRestoreService {
                     "source_transaction_id","category_id","split_mode","voided","created_at","updated_at")),
             Map.entry("sharedSplits",Set.of("id","shared_expense_id","friend_id","participant_key","amount","created_at")),
             Map.entry("groupSettlements",Set.of("id","group_id","from_friend_id","to_friend_id","amount","note",
-                    "settled_at","voided","created_at")),
+                    "settled_at","voided","created_at","linked_transaction_id")),
             Map.entry("upiReviews",Set.of("id","client_event_id","amount","direction","counterparty","occurred_at",
                     "received_at","reference_id","confirmed_reference_id","status","reviewed_at",
                     "linked_transaction_id","source_package","possible_duplicate_of_capture_id")),
@@ -168,7 +168,7 @@ public class BackupRestoreService {
     static void validateRestorable(JsonNode root){
         EncryptedBackupService.validate(root);
         int version=root.path("version").asInt();
-        if(version!=4)throw conflict("This older backup has incomplete duplicate or timestamp history; create a fresh backup before restoring");
+        if(version!=4 && version!=5)throw conflict("This older backup has incomplete duplicate or timestamp history; create a fresh backup before restoring");
         Set<String> rootFields=new HashSet<>(Set.of("format","version","exportedAt","profile"));
         rootFields.addAll(Set.of(SECTIONS));
         if(!rootFields.containsAll(root.propertyNames()))throw conflict("Backup has fields this restore version does not understand");
@@ -417,13 +417,32 @@ public class BackupRestoreService {
                         amount(split,"amount",true).negate(),BigDecimal::add);
             }
         }
+        Set<Long> matchedCashTransactions=new HashSet<>();
         for(JsonNode row:root.path("groupSettlements")){
             long group=id(row,"group_id");Long from=optionalId(row,"from_friend_id"),to=optionalId(row,"to_friend_id");
             if(!groups.containsKey(group) || java.util.Objects.equals(from,to) ||
                     from!=null && !memberships.contains(group+"|"+from) ||
                     to!=null && !memberships.contains(group+"|"+to))throw invalid("Invalid settlement participants");
             BigDecimal value=amount(row,"amount",true);string(row,"note",255,true);
+            if(version==5 && !row.has("linked_transaction_id"))throw invalid("Missing settlement cash match field");
+            Long linked=optionalId(row,"linked_transaction_id");
+            if(linked!=null){
+                JsonNode entry=transactions.get(linked);
+                String required=to==null?"INCOME":from==null?"EXPENSE":null;
+                if(required==null || entry==null || !matchedCashTransactions.add(linked) ||
+                        !required.equals(entry.path("type").asText()) ||
+                        !"MANUAL".equals(entry.path("payment_source").asText()) ||
+                        optionalId(entry,"category_id")!=null || time(entry,"deleted_at",true)!=null ||
+                        amount(entry,"amount",true).compareTo(value)!=0 ||
+                        recordedTransactions.contains(linked) || linkedExpenses.contains(linked) ||
+                        !currency.equals(accountCurrencies.get(optionalId(entry,
+                                required.equals("INCOME")?"destination_account_id":"source_account_id"))) ||
+                        java.util.stream.StreamSupport.stream(root.path("refunds").spliterator(),false)
+                                .anyMatch(refund->linked.equals(optionalId(refund,"original_transaction_id"))))
+                    throw invalid("Invalid settlement cash match");
+            }
             bool(row,"voided");time(row,"settled_at",false);time(row,"created_at",false);
+            if(linked!=null && bool(row,"voided"))throw invalid("Voided settlement has a cash match");
             if(!bool(row,"voided")){
                 Map<String,BigDecimal> net=groupNets.computeIfAbsent(group,k->new HashMap<>());
                 String sender=from==null?"OWNER":"FRIEND:"+from,receiver=to==null?"OWNER":"FRIEND:"+to;
@@ -686,14 +705,15 @@ public class BackupRestoreService {
                     .param("key",mappedFriend==null?"OWNER":"FRIEND:"+mappedFriend)
                     .param("amount",amount(row,"amount",true)).param("created",time(row,"created_at",false)).update();
         }
-        for(JsonNode row:snapshot.path("groupSettlements"))jdbc.sql("INSERT INTO group_settlements(owner_id,group_id,from_friend_id,to_friend_id,amount,note,settled_at,voided,created_at,client_request_id) "+
-                "VALUES(:user,:group,:from,:to,:amount,:note,:settled,:voided,:created,:key)")
+        for(JsonNode row:snapshot.path("groupSettlements"))jdbc.sql("INSERT INTO group_settlements(owner_id,group_id,from_friend_id,to_friend_id,amount,note,settled_at,voided,created_at,client_request_id,linked_transaction_id) "+
+                "VALUES(:user,:group,:from,:to,:amount,:note,:settled,:voided,:created,:key,:cash)")
                 .param("user",user).param("group",mapped(groups,id(row,"group_id")))
                 .param("from",mapped(friends,optionalId(row,"from_friend_id")))
                 .param("to",mapped(friends,optionalId(row,"to_friend_id")))
                 .param("amount",amount(row,"amount",true)).param("note",string(row,"note",255,true))
                 .param("settled",time(row,"settled_at",false)).param("voided",bool(row,"voided"))
                 .param("created",time(row,"created_at",false))
+                .param("cash",mapped(transactions,optionalId(row,"linked_transaction_id")))
                 .param("key",UUID.nameUUIDFromBytes(("restore-settlement|"+user+"|"+id(row,"id")).getBytes(StandardCharsets.UTF_8)).toString()).update();
         Map<Long,Long> captures=new HashMap<>();
         for(JsonNode row:snapshot.path("upiReviews")){

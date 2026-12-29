@@ -78,6 +78,20 @@ export default function GroupBook({token,currency,hidden,run,busy,close,backLabe
       toFriendId:idFor(form.payment.toParticipantKey),amount});
     setForm(null);await open(book.group);
   }
+  async function startCashMatch(payment){
+    const entries=await call('transactions');
+    const required=payment.toFriendId===null?'INCOME':payment.fromFriendId===null?'EXPENSE':null;
+    setForm({kind:'cashMatch',payment,selected:null,reviewed:false,
+      entries:required?entries.filter(t=>t.type===required && t.exactAmount===payment.exactAmount &&
+        !t.categoryId && t.paymentSource==='MANUAL'):[]});
+  }
+  async function saveCashMatch(){
+    const entry=form.entries.find(t=>t.id===form.selected);
+    if(!entry || !form.reviewed)throw Error('Review and confirm the exact cash entry first.');
+    await call(book.path+'/settlements/'+form.payment.id+'/cash-match',
+      {transactionId:entry.id,expectedRevision:entry.revision});
+    await open(book.group);
+  }
   async function changeName(path){
     if(!name.trim()) throw Error('Enter a name.');
     const result=await call(path,{name:name.trim()});setName('');
@@ -112,6 +126,21 @@ export default function GroupBook({token,currency,hidden,run,busy,close,backLabe
     <Field label={'Amount repaid · '+currency} value={form.amount} change={amount=>edit({amount,key:randomUUID()})} numeric max={20}/>
     <Text style={s.muted}>Record the amount already paid. This updates the group balance.</Text>
     {action('Confirm repayment',()=>run(saveSettlement))}</View>;
+  if(form?.kind==='cashMatch') {
+    const chosen=form.entries.find(t=>t.id===form.selected);
+    return <View>{action('Back to group',()=>setForm(null))}
+      <Text style={s.heading}>Match repayment to cash</Text>
+      <Text style={s.muted}>First record the actual payment as uncategorized income or expense in Activity. Select it here only after checking your account. Matching will not change the balance or send money.</Text>
+      <Text style={s.title}>{form.payment.fromName} → {form.payment.toName} · {money(form.payment.exactAmount)}</Text>
+      {!form.entries.length && <Text style={s.muted}>No matching uncategorized manual entry. Record one in Activity, then return to this group.</Text>}
+      {form.entries.map(t=><View key={t.id} style={s.item}>{action((form.selected===t.id?'✓ ':'')+
+        (t.description||t.type)+' · #'+t.id+' · '+money(t.exactAmount),()=>edit({selected:t.id,reviewed:false}))}
+        <Text style={s.muted}>{t.type} · {new Date(t.occurredAt).toLocaleDateString('en-IN')} · account #{t.sourceId||t.destinationId}</Text></View>)}
+      {chosen && <><Text style={s.muted}>Review: {chosen.type} {money(chosen.exactAmount)} on {new Date(chosen.occurredAt).toLocaleDateString('en-IN')}. The cash entry may be in a different month than the group repayment.</Text>
+        {action(form.reviewed?'✓ I checked this cash entry':'I checked this cash entry',()=>edit({reviewed:!form.reviewed}))}
+        {action('Confirm match',()=>run(saveCashMatch),!form.reviewed)}</>}
+    </View>;
+  }
   return <View>{action('All groups',()=>run(home))}<Text style={s.heading}>{book.group.name}</Text>
     {action('Refresh group',()=>run(()=>open(book.group)))}
     <Text style={s.section}>Members</Text><Text style={s.title}>{people.map(p=>p.name).join(' · ')}</Text>
@@ -135,8 +164,16 @@ export default function GroupBook({token,currency,hidden,run,busy,close,backLabe
       }):setForm({voidBill:e.id}))}</View>)}
     <Text style={s.section}>Repayments</Text>{book.settlements.map(r=><View key={r.id} style={s.item}>
       <Text>{r.fromName} → {r.toName} · {money(r.exactAmount)}</Text>
-      {action(form?.voidPayment===r.id?'Confirm void repayment':'Void repayment',()=>form?.voidPayment===r.id?run(async()=>{
+      {r.linkedTransactionId?<>
+        <Text style={s.muted}>Matched to cash entry #{r.linkedTransactionId}. The account balance was not changed by matching.</Text>
+        {action(form?.unlinkPayment===r.id?'Confirm unlink cash entry':'Unlink cash entry',()=>form?.unlinkPayment===r.id?run(async()=>{
+          await call(book.path+'/settlements/'+r.id+'/cash-match',null,'DELETE');await open(book.group);
+        }):setForm({unlinkPayment:r.id}))}
+      </>:<>
+        {(r.fromFriendId===null || r.toFriendId===null) && action('Match existing cash entry',()=>run(()=>startCashMatch(r)))}
+        {action(form?.voidPayment===r.id?'Confirm void repayment':'Void repayment',()=>form?.voidPayment===r.id?run(async()=>{
         await call(book.path+'/settlements/'+r.id,null,'DELETE');await open(book.group);
-      }):setForm({voidPayment:r.id}))}</View>)}
+        }):setForm({voidPayment:r.id}))}</>}
+      </View>)}
   </View>;
 }

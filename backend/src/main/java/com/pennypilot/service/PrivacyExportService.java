@@ -29,7 +29,7 @@ public class PrivacyExportService {
         var profile=rows("SELECT id,email,name,verified_phone,onboarded,ledger_currency,reimbursement_mode,hide_balances FROM users WHERE id=:user",user);
         if(profile.size()!=1)throw new ResponseStatusException(HttpStatus.UNAUTHORIZED);
         var result=new LinkedHashMap<String,Object>();
-        result.put("format","dhan-folio-user-export");result.put("version",4);result.put("exportedAt",Instant.now().toString());
+        result.put("format","dhan-folio-user-export");result.put("version",5);result.put("exportedAt",Instant.now().toString());
         result.put("profile",profile.get(0));
         result.put("accounts",rows("SELECT id,name,type,archived,balance,opening_balance,currency,provider,created_at FROM accounts WHERE user_id=:user ORDER BY id",user));
         result.put("categories",rows("SELECT id,name,type,archived FROM categories WHERE user_id=:user ORDER BY id",user));
@@ -48,7 +48,7 @@ public class PrivacyExportService {
         result.put("groupMembers",rows("SELECT m.id,m.group_id,m.friend_id,m.active,m.joined_at FROM expense_group_members m JOIN expense_groups g ON g.id=m.group_id WHERE g.owner_id=:user ORDER BY m.id",user));
         result.put("sharedExpenses",rows("SELECT id,group_id,title,description,amount,spent_at,paid_by_friend_id,source_transaction_id,category_id,split_mode,voided,created_at,updated_at FROM shared_expenses WHERE owner_id=:user ORDER BY id",user));
         result.put("sharedSplits",rows("SELECT s.id,s.shared_expense_id,s.friend_id,s.participant_key,s.amount,s.created_at FROM shared_expense_splits s JOIN shared_expenses e ON e.id=s.shared_expense_id WHERE e.owner_id=:user ORDER BY s.id",user));
-        result.put("groupSettlements",rows("SELECT id,group_id,from_friend_id,to_friend_id,amount,note,settled_at,voided,created_at FROM group_settlements WHERE owner_id=:user ORDER BY id",user));
+        result.put("groupSettlements",rows("SELECT id,group_id,from_friend_id,to_friend_id,amount,note,settled_at,voided,created_at,linked_transaction_id FROM group_settlements WHERE owner_id=:user ORDER BY id",user));
         result.put("upiReviews",rows("SELECT id,client_event_id,amount,direction,counterparty,occurred_at,received_at,reference_id,confirmed_reference_id,status,reviewed_at,linked_transaction_id,source_package,possible_duplicate_of_capture_id FROM upi_captures WHERE user_id=:user ORDER BY id",user));
         result.put("receipts",rows("SELECT r.id,r.transaction_id,r.shared_expense_id,r.upi_capture_id,r.media_type,r.image FROM receipt_attachments r LEFT JOIN transactions t ON t.id=r.transaction_id LEFT JOIN shared_expenses e ON e.id=r.shared_expense_id LEFT JOIN upi_captures u ON u.id=r.upi_capture_id WHERE t.user_id=:user OR e.owner_id=:user OR u.user_id=:user ORDER BY r.id",user));
         result.put("statementPostedRows",rows("SELECT account_id,row_hash,transaction_id,created_at FROM statement_posted_rows WHERE user_id=:user ORDER BY account_id,row_hash",user));

@@ -50,6 +50,13 @@ public class GroupSettlement {
     @JoinColumn(name = "to_friend_id")
     private Friend toFriend;
 
+    @OneToOne(fetch = FetchType.LAZY)
+    @JoinColumn(name = "linked_transaction_id", unique = true)
+    private Transaction linkedTransaction;
+
+    public Transaction getLinkedTransaction() { return linkedTransaction; }
+    public void setLinkedTransaction(Transaction transaction) { linkedTransaction = transaction; }
+
     @Column(nullable = false, precision = 19, scale = 2)
     private BigDecimal amount;
 

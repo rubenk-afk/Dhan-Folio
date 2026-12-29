@@ -210,7 +210,9 @@ public class AnalyticsService {
     public record Trend(int year, int month, String income, String netSpending) {}
     public record MonthlyReport(int year, int month, String income, String grossSpending, String refunds,
                                 String netSpending, String savings, String savingsRate, List<Line> categories,
-                                List<Line> merchants, List<Trend> trend, PersonalCost personalCost) {}
+                                List<Line> merchants, List<Trend> trend, PersonalCost personalCost,
+                                ReimbursementCash reimbursements) {}
+    public record ReimbursementCash(String received,String paid) {}
     public record PersonalCost(String gross, String purchasePeriodRefunds, String net,
                                String sharedOwnerShares, String linkedPaymentsReplaced) {}
 
@@ -218,7 +220,8 @@ public class AnalyticsService {
 
     // The personal view attributes refunds to the original purchase month. Settlements do not
     // create a second expense; they only clear amounts owed between people.
-    private PersonalCost personalCost(long userId, Instant start, Instant end, BigDecimal ledgerGross) {
+    private PersonalCost personalCost(long userId, Instant start, Instant end, BigDecimal ledgerGross,
+                                      BigDecimal matchedRepaymentsPaid) {
         var shared = jdbc.sql("""
                 SELECT e.amount, COALESCE(s.amount, 0), e.source_transaction_id
                 FROM shared_expenses e
@@ -235,7 +238,7 @@ public class AnalyticsService {
             shares=shares.add(cost.ownerShare());
             if (cost.linked()) linked=linked.add(cost.fullAmount());
         }
-        BigDecimal gross=ledgerGross.subtract(linked).add(shares);
+        BigDecimal gross=ledgerGross.subtract(linked).subtract(matchedRepaymentsPaid).add(shares);
         var refunds = jdbc.sql("""
                 SELECT SUM(r.amount), t.amount, e.amount, s.amount
                 FROM refunds r JOIN transactions t ON t.id=r.original_transaction_id
@@ -261,8 +264,26 @@ public class AnalyticsService {
         return value.setScale(2).toPlainString();
     }
 
+    private record CashTotals(BigDecimal received,BigDecimal paid) {}
+    private CashTotals reimbursementCash(long userId,Instant start,Instant end) {
+        return jdbc.sql("""
+                SELECT COALESCE(SUM(CASE WHEN s.to_friend_id IS NULL THEN t.amount ELSE 0 END),0),
+                       COALESCE(SUM(CASE WHEN s.from_friend_id IS NULL THEN t.amount ELSE 0 END),0)
+                FROM group_settlements s JOIN transactions t ON t.id=s.linked_transaction_id
+                WHERE s.owner_id=:user AND t.user_id=:user AND s.voided=0
+                  AND t.deleted_at IS NULL AND t.occurred_at>=:start AND t.occurred_at<:end
+                """).param("user",userId)
+                .param("start",java.time.LocalDateTime.ofInstant(start,java.time.ZoneOffset.UTC))
+                .param("end",java.time.LocalDateTime.ofInstant(end,java.time.ZoneOffset.UTC))
+                .query((row,n)->new CashTotals(row.getBigDecimal(1),row.getBigDecimal(2))).single();
+    }
+
     @Transactional(readOnly = true, isolation = org.springframework.transaction.annotation.Isolation.REPEATABLE_READ)
     public MonthlyReport report(long userId, int year, int month) {
+        validateMonth(year,month);
+        Instant start=getMonthStart(YearMonth.of(year,month));
+        Instant end=getMonthStart(YearMonth.of(year,month).plusMonths(1));
+        CashTotals matchedCash=reimbursementCash(userId,start,end);
         var summary = getMonthlySummary(userId, year, month);
         var income = summary.getTotalIncome();
         var savings = summary.getNetSavings();
@@ -279,8 +300,8 @@ public class AnalyticsService {
         return new MonthlyReport(year, month, money(income), money(summary.getTotalExpenses()),
                 money(summary.getTotalRefunds()), money(summary.getNetExpenses()), money(savings), rate,
                 categoryLines, merchantLines, trend,
-                personalCost(userId,getMonthStart(YearMonth.of(year,month)),
-                        getMonthStart(YearMonth.of(year,month).plusMonths(1)),summary.getTotalExpenses()));
+                personalCost(userId,start,end,summary.getTotalExpenses(),matchedCash.paid()),
+                new ReimbursementCash(money(matchedCash.received()),money(matchedCash.paid())));
     }
 
     public record RangeAnalytics(MonthlySummaryResponse summary, List<CategoryExpenseResponse> categories) {}

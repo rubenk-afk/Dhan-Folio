@@ -2,6 +2,7 @@ package com.pennypilot.controller;
 
 import com.pennypilot.dto.CreateGroupSettlementRequest;
 import com.pennypilot.dto.GroupSettlementResponse;
+import com.pennypilot.dto.MatchGroupSettlementRequest;
 import com.pennypilot.service.GroupSettlementService;
 
 import jakarta.validation.Valid;
@@ -80,6 +81,21 @@ public class GroupSettlementController {
                 groupId,
                 settlementId
         );
+    }
+
+    // VOID SETTLEMENT
+
+    @PostMapping("/{settlementId}/cash-match")
+    public GroupSettlementResponse matchCash(@PathVariable Long groupId, @PathVariable Long settlementId,
+            @Valid @RequestBody MatchGroupSettlementRequest request, Authentication authentication) {
+        return settlementService.matchCash((Long)authentication.getPrincipal(),groupId,settlementId,request);
+    }
+
+    @DeleteMapping("/{settlementId}/cash-match")
+    public ResponseEntity<Void> unlinkCash(@PathVariable Long groupId, @PathVariable Long settlementId,
+            Authentication authentication) {
+        settlementService.unlinkCash((Long)authentication.getPrincipal(),groupId,settlementId);
+        return ResponseEntity.noContent().build();
     }
 
     // VOID SETTLEMENT

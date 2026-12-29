@@ -6,6 +6,8 @@ function reportText(r,currency){
   return ['Dhan Folio · '+period(r.year,r.month),'Cash flow · '+currency+' · Asia/Kolkata','',
     ...summary.map(([label,key])=>label+'  '+r[key]),
     'Savings rate  '+(r.savingsRate===null?'Unavailable':r.savingsRate+'%'),
+    ...(r.reimbursements?['','Matched group repayments (already in cash flow)',
+      'Received  '+r.reimbursements.received,'Paid  '+r.reimbursements.paid]:[]),
     ...(r.personalCost?['','Personal cost · original purchase month',
       'Gross personal cost  '+r.personalCost.gross,
       'Refunds allocated to you  '+r.personalCost.purchasePeriodRefunds,

@@ -169,7 +169,7 @@ class SecurityIntegrationTests extends MySqlIntegrationTest {
         var exported=call("GET","/api/privacy/export",bearer(token),null);
         assertEquals(200,exported.statusCode());assertTrue(exported.headers().firstValue("Content-Disposition").orElse("").contains("attachment"));
         assertEquals("no-store",exported.headers().firstValue("Cache-Control").orElse(""));
-        var data=body(exported);assertEquals(4,data.get("version").asInt());
+        var data=body(exported);assertEquals(5,data.get("version").asInt());
         assertEquals(owner.getEmail(),data.get("profile").get("email").asText());
         assertEquals(1,data.get("accounts").size());assertEquals(1,data.get("transactions").size());
         assertEquals(1,data.get("refunds").size());assertEquals(1,data.get("budgets").size());
@@ -395,6 +395,13 @@ class SecurityIntegrationTests extends MySqlIntegrationTest {
         jdbc.sql("INSERT INTO group_settlements(owner_id,group_id,from_friend_id,amount,client_request_id,voided,settled_at,created_at) VALUES(:user,:group,:friend,3,:key,0,UTC_TIMESTAMP(6),UTC_TIMESTAMP(6))")
                 .param("user",user).param("group",group).param("friend",friend)
                 .param("key",UUID.randomUUID().toString()).update();
+        var cash=call("POST","/api/transactions",bearer(token),json.writeValueAsString(Map.of(
+                "type","INCOME","amount","3.00","destinationAccountId",account,
+                "description","Fictional group repayment")));
+        assertEquals(201,cash.statusCode(),cash.body());
+        long cashId=body(cash).get("id").asLong();
+        jdbc.sql("UPDATE group_settlements SET linked_transaction_id=:transaction WHERE owner_id=:user AND group_id=:group")
+                .param("transaction",cashId).param("user",user).param("group",group).update();
         var image=new java.io.ByteArrayOutputStream();
         javax.imageio.ImageIO.write(new java.awt.image.BufferedImage(1,1,java.awt.image.BufferedImage.TYPE_INT_RGB),"png",image);
         jdbc.sql("INSERT INTO receipt_attachments(shared_expense_id,media_type,image) VALUES(:expense,'image/png',:image)")
@@ -404,6 +411,7 @@ class SecurityIntegrationTests extends MySqlIntegrationTest {
         String previewInput=json.writeValueAsString(Map.of("passphrase",passphrase,"backup",backup));
         jdbc.sql("DELETE FROM receipt_attachments WHERE shared_expense_id=:expense").param("expense",expense).update();
         jdbc.sql("DELETE FROM group_settlements WHERE owner_id=:user").param("user",user).update();
+        jdbc.sql("DELETE FROM transactions WHERE user_id=:user").param("user",user).update();
         jdbc.sql("DELETE FROM shared_expense_splits WHERE shared_expense_id=:expense").param("expense",expense).update();
         jdbc.sql("DELETE FROM shared_expenses WHERE owner_id=:user").param("user",user).update();
         jdbc.sql("DELETE FROM expense_group_members WHERE group_id=:group").param("group",group).update();
@@ -427,6 +435,12 @@ class SecurityIntegrationTests extends MySqlIntegrationTest {
                 .param("expense",newExpense).param("friend",newFriend).param("key","FRIEND:"+newFriend).query(Integer.class).single());
         assertEquals(1,jdbc.sql("SELECT COUNT(*) FROM receipt_attachments WHERE shared_expense_id=:expense")
                 .param("expense",newExpense).query(Integer.class).single());
+        assertEquals(1,jdbc.sql("SELECT COUNT(*) FROM group_settlements s JOIN transactions t ON t.id=s.linked_transaction_id " +
+                "WHERE s.owner_id=:user AND t.user_id=:user AND s.group_id=:group AND s.amount=t.amount")
+                .param("user",user).param("group",newGroup).query(Integer.class).single());
+        assertEquals(0,new java.math.BigDecimal("103.00").compareTo(jdbc.sql("SELECT balance FROM accounts WHERE id=:account")
+                .param("account",jdbc.sql("SELECT id FROM accounts WHERE user_id=:user")
+                        .param("user",user).query(Long.class).single()).query(java.math.BigDecimal.class).single()));
         JsonNode balances=body(call("GET","/api/groups/"+newGroup+"/balances",bearer(token),null));
         assertEquals(0,new java.math.BigDecimal("10.00").compareTo(new java.math.BigDecimal(balances.get("totalExpenses").asText())));
         boolean found=false;for(JsonNode item:balances.get("balances"))if(item.get("friendId")!=null && item.get("friendId").asLong()==newFriend){

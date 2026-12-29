@@ -45,9 +45,11 @@ After Asha actually pays you ₹20.00, select **Record Asha → You**, enter **2
 
 A settlement records an observed repayment in the group ledger. It neither moves money through a bank nor automatically posts a personal cash entry. Partial payments are allowed. The server checks the outstanding debt and caps each repayment accordingly. Each submission has a request ID so retrying the same repayment records it once.
 
+To connect a repayment to money already recorded in your account, first add an **uncategorized manual income** entry when a friend pays you, or an **uncategorized manual expense** when you pay a friend. Check the actual account separately. In the group, choose **Match existing cash entry**, select an entry of the exact amount and direction, review its date and account, tick **I checked this cash entry**, then select **Confirm match**. Matching changes no account balance; it labels the existing movement once. The monthly cash report lists matched receipts and payments in the cash entry's month, already included in its income or spending figures. Personal cost keeps the original bill's owner share and excludes a matched outgoing repayment so that payment is not counted twice. An unmatched group repayment never appears as cash. UPI captures, categorized, refunded, shared, recurring and already-matched entries cannot be linked through this workflow.
+
 ## 7. Correct a mistake
 
-To reverse a recorded payment, choose **Void repayment**, then confirm. The amount becomes outstanding again. To reverse a bill, choose **Void bill**, then confirm. The backend protects bills from being voided while active settlements exist in the group. Review and reverse affected repayments before correcting a settled group. Voiding a group bill preserves the separate personal purchase.
+To reverse a recorded payment, first **Unlink cash entry** if it was matched, then choose **Void repayment** and confirm. Unlinking or voiding never reverses the actual account movement; correct that entry separately after reviewing the ledger. The amount becomes outstanding again. To reverse a bill, choose **Void bill**, then confirm. The backend protects bills from being voided while active settlements exist in the group. Review and reverse affected repayments before correcting a settled group. Voiding a group bill preserves the separate personal purchase.
 
 Use **Refresh group** after a network interruption. If a bill save was unconfirmed, check Bills before entering it again. A standalone bill has no automatic duplicate-submission key.
 

@@ -202,6 +202,28 @@ class BackupValidationTests {
         var missingSource=groupHistory();rows(missingSource,"sharedExpenses").get(0).put("source_transaction_id",999);
         assertThrows(ResponseStatusException.class,()->restorable(missingSource));
     }
+    private Map<String,Object> matchedCashHistory(){
+        var data=groupHistory();data.put("version",5);
+        rows(data,"accounts").get(0).put("balance","94.00");
+        rows(data,"transactions").add(new LinkedHashMap<>(Map.of("id",18,"type","INCOME","amount","4.00",
+                "destination_account_id",1,"payment_source","MANUAL","revision",0,
+                "occurred_at","2026-12-29T00:00:00Z","created_at","2026-12-29T00:00:00Z")));
+        rows(data,"groupSettlements").get(0).put("linked_transaction_id",18);
+        return data;
+    }
+    @Test void matchedCashBackupRequiresAnOwnedUnlinkedManualEntryOfTheRightDirection(){
+        assertDoesNotThrow(()->restorable(matchedCashHistory()));
+        var wrongType=matchedCashHistory();rows(wrongType,"transactions").get(1).put("type","EXPENSE");
+        assertThrows(ResponseStatusException.class,()->restorable(wrongType));
+        var wrongAmount=matchedCashHistory();rows(wrongAmount,"groupSettlements").get(0).put("amount","5.00");
+        assertThrows(ResponseStatusException.class,()->restorable(wrongAmount));
+        var missing=matchedCashHistory();rows(missing,"groupSettlements").get(0).remove("linked_transaction_id");
+        assertThrows(ResponseStatusException.class,()->restorable(missing));
+        var voided=matchedCashHistory();rows(voided,"groupSettlements").get(0).put("voided",true);
+        assertThrows(ResponseStatusException.class,()->restorable(voided));
+        var categorized=matchedCashHistory();rows(categorized,"transactions").get(1).put("category_id",2);
+        assertThrows(ResponseStatusException.class,()->restorable(categorized));
+    }
     private Map<String,Object> upiHistory(){
         var data=core();rows(data,"accounts").get(0).put("balance","85.00");
         rows(data,"transactions").add(new LinkedHashMap<>(Map.of("id",21,"type","EXPENSE","amount","5.00",
