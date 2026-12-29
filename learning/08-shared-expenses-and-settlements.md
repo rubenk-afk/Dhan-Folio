@@ -49,6 +49,8 @@ To connect a repayment to money already recorded in your account, first add an *
 
 ## 7. Correct a mistake
 
+Show amounts on the dashboard before reviewing a cash match. The matching control stays disabled while amounts are hidden.
+
 To reverse a recorded payment, first **Unlink cash entry** if it was matched, then choose **Void repayment** and confirm. Unlinking or voiding never reverses the actual account movement; correct that entry separately after reviewing the ledger. The amount becomes outstanding again. To reverse a bill, choose **Void bill**, then confirm. The backend protects bills from being voided while active settlements exist in the group. Review and reverse affected repayments before correcting a settled group. Voiding a group bill preserves the separate personal purchase.
 
 Use **Refresh group** after a network interruption. If a bill save was unconfirmed, check Bills before entering it again. A standalone bill has no automatic duplicate-submission key.

@@ -79,6 +79,7 @@ export default function GroupBook({token,currency,hidden,run,busy,close,backLabe
     setForm(null);await open(book.group);
   }
   async function startCashMatch(payment){
+    if(hidden) throw Error('Show amounts on the dashboard before reviewing a cash match.');
     const entries=await call('transactions');
     const required=payment.toFriendId===null?'INCOME':payment.fromFriendId===null?'EXPENSE':null;
     setForm({kind:'cashMatch',payment,selected:null,reviewed:false,
@@ -170,7 +171,10 @@ export default function GroupBook({token,currency,hidden,run,busy,close,backLabe
           await call(book.path+'/settlements/'+r.id+'/cash-match',null,'DELETE');await open(book.group);
         }):setForm({unlinkPayment:r.id}))}
       </>:<>
-        {(r.fromFriendId===null || r.toFriendId===null) && action('Match existing cash entry',()=>run(()=>startCashMatch(r)))}
+        {(r.fromFriendId===null || r.toFriendId===null) && <>
+          {hidden && <Text style={s.muted}>Show amounts on the dashboard to review a cash match.</Text>}
+          {action('Match existing cash entry',()=>run(()=>startCashMatch(r)),hidden)}
+        </>}
         {action(form?.voidPayment===r.id?'Confirm void repayment':'Void repayment',()=>form?.voidPayment===r.id?run(async()=>{
         await call(book.path+'/settlements/'+r.id,null,'DELETE');await open(book.group);
         }):setForm({voidPayment:r.id}))}</>}
