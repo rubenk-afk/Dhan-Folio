@@ -289,6 +289,10 @@ class SecurityIntegrationTests extends MySqlIntegrationTest {
         long transaction=body(call("POST","/api/transactions",bearer(token),json.writeValueAsString(Map.of(
                 "type","EXPENSE","amount","10.00","sourceAccountId",account,"categoryId",category,
                 "description","Disposable purchase")))).get("id").asLong();
+        jdbc.sql("INSERT INTO statement_posted_rows(user_id,account_id,row_hash,transaction_id,created_at) VALUES(:user,:account,:hash,:transaction,UTC_TIMESTAMP(6))")
+                .param("user",user).param("account",account).param("hash","a".repeat(64)).param("transaction",transaction).update();
+        jdbc.sql("INSERT INTO statement_reviews(user_id,account_id,token_hash,rows_json,expires_at) VALUES(:user,:account,:hash,'[]',DATE_ADD(UTC_TIMESTAMP(6), INTERVAL 15 MINUTE))")
+                .param("user",user).param("account",account).param("hash","b".repeat(64)).update();
         assertEquals(201,call("POST","/api/transactions/"+transaction+"/refunds",bearer(token),
                 "{\"amount\":\"1.00\",\"reason\":\"Fixture refund\"}").statusCode());
         jdbc.sql("INSERT INTO receipt_attachments(transaction_id,media_type,image) VALUES(:transaction,'image/jpeg',:image)")
@@ -339,6 +343,7 @@ class SecurityIntegrationTests extends MySqlIntegrationTest {
         assertEquals(1,preview.get("counts").get("transactions").asInt());
         assertEquals(1,preview.get("counts").get("sharedExpenses").asInt());
         assertEquals(1,preview.get("counts").get("upiReviews").asInt());
+        assertEquals(1,preview.get("counts").get("postedStatementRows").asInt());
         String key=preview.get("previewToken").asText();
         assertEquals(400,call("POST","/api/privacy/deletion/confirm",bearer(token),
                 json.writeValueAsString(Map.of("previewToken",key,"confirmation","NO"))).statusCode());
@@ -547,6 +552,119 @@ class SecurityIntegrationTests extends MySqlIntegrationTest {
             assertEquals(Set.of(200,409),Set.of(first.get(),second.get()));
         }
         assertEquals(1,body(call("GET",path,bearer(token),null)).size());
+    }
+    @Test void reviewedStatementPostsOnlySelectedUnmatchedRowsOnceAcrossReimport() throws Exception {
+        jdbc.sql("UPDATE users SET onboarded=1 WHERE id IN (:owner,:other)")
+                .param("owner",owner.getId()).param("other",other.getId()).update();
+        jdbc.sql("INSERT INTO categories(user_id,name,type,archived) VALUES(:user,'Statement fixture','EXPENSE',0)")
+                .param("user",owner.getId()).update();
+        long category=jdbc.sql("SELECT id FROM categories WHERE user_id=:user AND name='Statement fixture'")
+                .param("user",owner.getId()).query(Long.class).single();
+        String date=java.time.LocalDate.now(java.time.ZoneId.of("Asia/Kolkata")).minusDays(1).toString();
+        var rows=List.of(Map.of("date",date,"description","Fixture debit","debit","10.00"),
+                Map.of("date",date,"description","Fixture credit","credit","5.00"));
+        String reviewInput=json.writeValueAsString(Map.of("accountId",account,"rows",rows));
+        assertEquals(401,call("POST","/api/statements/review",null,reviewInput).statusCode());
+        assertEquals(404,call("POST","/api/statements/review",bearer(otherToken),reviewInput).statusCode());
+        var preview=call("POST","/api/statements/review",bearer(token),reviewInput);
+        assertEquals(200,preview.statusCode(),preview.body());
+        assertEquals("UNMATCHED",body(preview).get("rows").get(0).get("status").asText());
+        assertEquals(0,jdbc.sql("SELECT COUNT(*) FROM transactions WHERE user_id=:user").param("user",owner.getId()).query(Integer.class).single());
+        String reviewToken=body(preview).get("reviewToken").asText();
+        var selected=List.of(Map.of("line",2,"type","EXPENSE","categoryId",category));
+        String confirm=json.writeValueAsString(Map.of("reviewToken",reviewToken,"selections",selected));
+        assertEquals(409,call("POST","/api/statements/confirm",bearer(otherToken),confirm).statusCode());
+        assertEquals(200,call("POST","/api/statements/confirm",bearer(token),confirm).statusCode());
+        assertEquals("ALREADY_POSTED",body(call("POST","/api/statements/confirm",bearer(token),confirm)).get("status").asText());
+        assertEquals(409,call("POST","/api/statements/confirm",bearer(token),json.writeValueAsString(Map.of(
+                "reviewToken",reviewToken,"selections",List.of(Map.of("line",3,"type","INCOME"))))).statusCode());
+        assertEquals(0,new java.math.BigDecimal("90.00").compareTo(jdbc.sql("SELECT balance FROM accounts WHERE id=:id")
+                .param("id",account).query(java.math.BigDecimal.class).single()));
+        var reimport=body(call("POST","/api/statements/review",bearer(token),reviewInput));
+        assertEquals("ALREADY_POSTED",reimport.get("rows").get(0).get("status").asText());
+        assertEquals("UNMATCHED",reimport.get("rows").get(1).get("status").asText());
+        assertEquals(200,call("POST","/api/statements/confirm",bearer(token),json.writeValueAsString(Map.of(
+                "reviewToken",reimport.get("reviewToken").asText(),"selections",List.of(Map.of(
+                        "line",3,"type","INCOME"))))).statusCode());
+        assertEquals(0,new java.math.BigDecimal("95.00").compareTo(jdbc.sql("SELECT balance FROM accounts WHERE id=:id")
+                .param("id",account).query(java.math.BigDecimal.class).single()));
+        assertEquals(2,jdbc.sql("SELECT COUNT(*) FROM statement_posted_rows WHERE user_id=:user")
+                .param("user",owner.getId()).query(Integer.class).single());
+    }
+    @Test void statementReviewRejectsAmbiguousRowsAndRollsBackInsufficientBatch() throws Exception {
+        jdbc.sql("UPDATE users SET onboarded=1 WHERE id=:user").param("user",owner.getId()).update();
+        String date=java.time.LocalDate.now(java.time.ZoneId.of("Asia/Kolkata")).minusDays(1).toString();
+        var repeated=List.of(Map.of("date",date,"description","First purchase","debit","7.00"),
+                Map.of("date",date,"description","Second purchase","debit","7.00"));
+        var ambiguous=body(call("POST","/api/statements/review",bearer(token),
+                json.writeValueAsString(Map.of("accountId",account,"rows",repeated))));
+        assertEquals("AMBIGUOUS",ambiguous.get("rows").get(0).get("status").asText());
+        assertEquals(409,call("POST","/api/statements/confirm",bearer(token),json.writeValueAsString(Map.of(
+                "reviewToken",ambiguous.get("reviewToken").asText(),"selections",List.of(Map.of("line",2,"type","EXPENSE"))))).statusCode());
+        var expensive=List.of(Map.of("date",date,"description","Large fixture","debit","80.00"),
+                Map.of("date",date,"description","More than balance","debit","30.00"));
+        String review=body(call("POST","/api/statements/review",bearer(token),
+                json.writeValueAsString(Map.of("accountId",account,"rows",expensive)))).get("reviewToken").asText();
+        assertEquals(409,call("POST","/api/statements/confirm",bearer(token),json.writeValueAsString(Map.of(
+                "reviewToken",review,"selections",List.of(Map.of("line",2,"type","EXPENSE"),
+                        Map.of("line",3,"type","EXPENSE"))))).statusCode());
+        assertEquals(0,jdbc.sql("SELECT COUNT(*) FROM transactions WHERE user_id=:user").param("user",owner.getId()).query(Integer.class).single());
+        assertEquals(0,jdbc.sql("SELECT COUNT(*) FROM statement_posted_rows WHERE user_id=:user")
+                .param("user",owner.getId()).query(Integer.class).single());
+        assertEquals(0,new java.math.BigDecimal("100.00").compareTo(jdbc.sql("SELECT balance FROM accounts WHERE id=:id")
+                .param("id",account).query(java.math.BigDecimal.class).single()));
+    }
+    @Test void statementReviewBlocksExistingLedgerMatchAndForeignCategory() throws Exception {
+        jdbc.sql("UPDATE users SET onboarded=1 WHERE id IN (:owner,:other)")
+                .param("owner",owner.getId()).param("other",other.getId()).update();
+        String date=java.time.LocalDate.now(java.time.ZoneId.of("Asia/Kolkata")).minusDays(2).toString();
+        String occurred=java.time.LocalDate.parse(date).atTime(12,0)
+                .atZone(java.time.ZoneId.of("Asia/Kolkata")).toInstant().toString();
+        assertEquals(201,call("POST","/api/transactions",bearer(token),json.writeValueAsString(Map.of(
+                "type","EXPENSE","amount","9.00","sourceAccountId",account,
+                "description","Already in ledger","occurredAt",occurred))).statusCode());
+        String existingInput=json.writeValueAsString(Map.of("accountId",account,"rows",List.of(
+                Map.of("date",date,"description","Bank wording differs","debit","9.00"))));
+        JsonNode existing=body(call("POST","/api/statements/review",bearer(token),existingInput));
+        assertEquals("POSSIBLE_MATCH",existing.get("rows").get(0).get("status").asText());
+        assertEquals(409,call("POST","/api/statements/confirm",bearer(token),json.writeValueAsString(Map.of(
+                "reviewToken",existing.get("reviewToken").asText(),"selections",List.of(Map.of("line",2,"type","EXPENSE"))))).statusCode());
+        jdbc.sql("INSERT INTO categories(user_id,name,type,archived) VALUES(:user,'Other private category','EXPENSE',0)")
+                .param("user",other.getId()).update();
+        long foreign=jdbc.sql("SELECT id FROM categories WHERE user_id=:user AND name='Other private category'")
+                .param("user",other.getId()).query(Long.class).single();
+        JsonNode unmatched=body(call("POST","/api/statements/review",bearer(token),json.writeValueAsString(Map.of(
+                "accountId",account,"rows",List.of(Map.of("date",date,"description","Different amount","debit","3.00"))))));
+        assertEquals("UNMATCHED",unmatched.get("rows").get(0).get("status").asText());
+        assertEquals(404,call("POST","/api/statements/confirm",bearer(token),json.writeValueAsString(Map.of(
+                "reviewToken",unmatched.get("reviewToken").asText(),"selections",List.of(Map.of(
+                        "line",2,"type","EXPENSE","categoryId",foreign))))).statusCode());
+        assertEquals(1,jdbc.sql("SELECT COUNT(*) FROM transactions WHERE user_id=:user")
+                .param("user",owner.getId()).query(Integer.class).single());
+        assertEquals(0,jdbc.sql("SELECT COUNT(*) FROM statement_posted_rows WHERE user_id=:user")
+                .param("user",owner.getId()).query(Integer.class).single());
+    }
+    @Test void simultaneousStatementReviewsCannotPostTheSameRowTwice() throws Exception {
+        jdbc.sql("UPDATE users SET onboarded=1 WHERE id=:user").param("user",owner.getId()).update();
+        String date=java.time.LocalDate.now(java.time.ZoneId.of("Asia/Kolkata")).minusDays(1).toString();
+        String payload=json.writeValueAsString(Map.of("accountId",account,"rows",List.of(Map.of(
+                "date",date,"description","Concurrent fixture","debit","6.00"))));
+        String first=body(call("POST","/api/statements/review",bearer(token),payload)).get("reviewToken").asText();
+        String second=body(call("POST","/api/statements/review",bearer(token),payload)).get("reviewToken").asText();
+        var start=new java.util.concurrent.CountDownLatch(1);
+        try(var pool=java.util.concurrent.Executors.newFixedThreadPool(2)){
+            var one=pool.submit(()->{start.await();return call("POST","/api/statements/confirm",bearer(token),
+                    json.writeValueAsString(Map.of("reviewToken",first,"selections",List.of(Map.of("line",2,"type","EXPENSE"))))).statusCode();});
+            var two=pool.submit(()->{start.await();return call("POST","/api/statements/confirm",bearer(token),
+                    json.writeValueAsString(Map.of("reviewToken",second,"selections",List.of(Map.of("line",2,"type","EXPENSE"))))).statusCode();});
+            start.countDown();assertEquals(Set.of(200,409),Set.of(one.get(),two.get()));
+        }
+        assertEquals(1,jdbc.sql("SELECT COUNT(*) FROM transactions WHERE user_id=:user")
+                .param("user",owner.getId()).query(Integer.class).single());
+        assertEquals(1,jdbc.sql("SELECT COUNT(*) FROM statement_posted_rows WHERE user_id=:user")
+                .param("user",owner.getId()).query(Integer.class).single());
+        assertEquals(0,new java.math.BigDecimal("94.00").compareTo(jdbc.sql("SELECT balance FROM accounts WHERE id=:account")
+                .param("account",account).query(java.math.BigDecimal.class).single()));
     }
 
     @Test void googleChallengeCannotBeReusedOrMergeAccountsByEmail() throws Exception {

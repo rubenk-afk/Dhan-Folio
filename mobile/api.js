@@ -58,6 +58,11 @@ async function raw(path, token, data, method) {
         403:'Verify your password or authenticator code before continuing.',
         409:'The account changed after the impact preview. Review deletion again.'
       });
+      if(path.startsWith('statements/')) Object.assign(messages,{
+        400:'Check the statement rows, selected type and category, then review again.',
+        404:'The account or category is unavailable. Refresh and review again.',
+        409:'A selected row now matches ledger history, duplicates an import, or exceeds the balance. Compare again.'
+      });
       throw new ApiError(response.status, messages[response.status] || 'The server could not complete this request.');
     }
     return response.status === 204 ? null : await response.json();

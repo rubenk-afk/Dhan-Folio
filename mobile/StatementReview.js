@@ -8,16 +8,31 @@ import {randomUUID} from 'expo-crypto';
 
 export default function StatementReview({token,run,busy,close,hidden}){
   const {s,spread}=useTheme();
-  const [accounts,setAccounts]=useState([]),[transactions,setTransactions]=useState([]);
+  const [accounts,setAccounts]=useState([]),[transactions,setTransactions]=useState([]),[categories,setCategories]=useState([]);
   const [account,setAccount]=useState(null),[input,setInput]=useState(''),[rows,setRows]=useState(null),[message,setMessage]=useState('');
+  const [review,setReview]=useState(null),[selected,setSelected]=useState({}),[categoryByLine,setCategoryByLine]=useState({});
   const [actual,setActual]=useState(''),[note,setNote]=useState(''),[balanceReview,setBalanceReview]=useState(null);
-  useEffect(()=>{if(!hidden)run(async()=>{const [a,t]=await Promise.all([request('accounts',token),request('transactions',token)]);
-    setAccounts(a);setTransactions(t);setAccount(a[0]?.id??null);});},[hidden]);
-  const action=(label,go)=><Button label={label} style={s.link} disabled={busy} onPress={go}><Text style={s.linkText}>{label}</Text></Button>;
-  function preview(){
-    try{if(account==null)throw Error('Choose an account.');
-      const result=statement.compare(statement.parse(input),transactions,account);setRows(result);setMessage('Review only. Nothing was imported or added to your ledger.');
-    }catch(e){setRows(null);setMessage(e.message);}
+  useEffect(()=>{if(!hidden)run(async()=>{const [a,t,c]=await Promise.all([request('accounts',token),request('transactions',token),request('categories',token)]);
+    setAccounts(a);setTransactions(t);setCategories(c);setAccount(a[0]?.id??null);});},[hidden]);
+  const action=(label,go,disabled=false)=><Button label={label} style={s.link} disabled={busy||disabled} onPress={go}><Text style={s.linkText}>{label}</Text></Button>;
+  function clearReview(){setRows(null);setReview(null);setSelected({});setCategoryByLine({});}
+  function parsedRows(){return statement.toReviewRows(input);}
+  async function preview(){
+    if(account==null)throw Error('Choose an account.');
+    const result=await request('statements/review',token,{accountId:account,rows:parsedRows()});
+    setReview(result);setRows(result.rows);setSelected({});setCategoryByLine({});
+    setMessage('Server review only. Select unmatched rows below; nothing has been posted.');
+  }
+  async function postSelected(){
+    if(!review)throw Error('Compare the statement again.');
+    const selections=rows.filter(r=>selected[r.line]).map(r=>({line:r.line,type:r.type,categoryId:categoryByLine[r.line]??null}));
+    if(!selections.length)throw Error('Select at least one unmatched row.');
+    const result=await request('statements/confirm',token,{reviewToken:review.reviewToken,selections});
+    const [a,t]=await Promise.all([request('accounts',token),request('transactions',token)]);
+    setAccounts(a);setTransactions(t);
+    setRows(rows.map(r=>selected[r.line]?{...r,status:'ALREADY_POSTED'}:r));
+    setReview(null);setSelected({});setCategoryByLine({});
+    setMessage(result.posted.length+' selected row'+(result.posted.length===1?'':'s')+' recorded. Compare again for current matches.');
   }
   async function exportCsv(){
     if(account==null)throw Error('Choose an account.');
@@ -50,19 +65,33 @@ export default function StatementReview({token,run,busy,close,hidden}){
     <Text style={s.muted}>Show amounts on the dashboard before comparing or exporting financial data.</Text></View>;
   return <View>{action('Back to Profile',close)}
     <Text style={s.heading}>Compare statement CSV</Text>
-    <Text style={s.muted}>Paste a bank statement with date,description,debit,credit columns. Dates use YYYY-MM-DD and amounts use two decimal places. Comparing rows never changes balances or creates transactions. A separate confirmed balance adjustment is below.</Text>
+    <Text style={s.muted}>Paste up to 500 statement rows with date,description,debit,credit columns. Dates use YYYY-MM-DD and amounts use two decimal places. Comparing is read-only. Only selected unmatched rows post after explicit confirmation.</Text>
     <Text style={s.field}>Account</Text>
-    {accounts.map(a=><View key={a.id}>{action((a.id===account?'✓ ':'')+a.name+' · '+a.currency+' · '+a.balance,()=>{setAccount(a.id);setRows(null);setBalanceReview(null);})}</View>)}
+    {accounts.map(a=><View key={a.id}>{action((a.id===account?'✓ ':'')+a.name+' · '+a.currency+' · '+a.balance,()=>{setAccount(a.id);clearReview();setBalanceReview(null);})}</View>)}
     <Text style={s.field}>Statement CSV</Text>
     <TextInput accessibilityLabel="Statement CSV" multiline style={[s.input,{minHeight:130,textAlignVertical:'top'}]}
-      value={input} onChangeText={v=>{setInput(v);setRows(null);}} placeholder={'date,description,debit,credit\n2026-01-15,Sample shop,12.50,'}/>
-    {action('Compare rows',preview)}
+      value={input} onChangeText={v=>{setInput(v);clearReview();}} placeholder={'date,description,debit,credit\n2026-01-15,Sample shop,12.50,'}/>
+    {action('Compare rows on server',()=>run(preview))}
     {action(Platform.OS==='web'?'Download ledger CSV':'Share ledger CSV',()=>run(exportCsv))}
     {!!message&&<Text style={s.muted}>{message}</Text>}
     {rows&&<><Text style={s.section}>Review · {rows.length} rows</Text>
-      {rows.map(r=><View key={r.line} style={[s.item,spread]}><Text style={[s.title,{flex:1}]}>{r.date} · {r.description}</Text>
-        <Text>{r.direction==='debit'?'−':'+'}{r.debit||r.credit} · {r.status}</Text></View>)}
-      <Text style={s.muted}>“Possible match” uses account, date, direction and exact amount. Confirm against the bank before making any manual correction. Unmatched, repeated and ambiguous rows remain here for review; this preview does not post them.</Text>
+      {rows.map(r=><View key={r.line} style={s.item}><View style={spread}><Text style={[s.title,{flex:1}]}>{r.date} · {r.description}</Text>
+        <Text>{r.side==='DEBIT'?'−':'+'}{r.amount} · {r.status.replaceAll('_',' ').toLowerCase()}</Text></View>
+        <Text style={s.muted}>{r.type} · {review?.accountName||accounts.find(a=>a.id===account)?.name} · {review?.currency||accounts.find(a=>a.id===account)?.currency}</Text>
+        {review && r.status==='UNMATCHED' && <>
+          {action(selected[r.line]?'✓ Selected for posting':'Select this unmatched row',()=>setSelected(previous=>({...previous,[r.line]:!previous[r.line]})))}
+          {selected[r.line] && <><Text style={s.field}>Category · {r.type}</Text>
+            {action(categoryByLine[r.line]==null?'✓ No category':'No category',()=>setCategoryByLine(previous=>({...previous,[r.line]:null})))}
+            {categories.filter(c=>c.type===r.type && !c.archived).map(c=>
+              <View key={c.id}>{action((categoryByLine[r.line]===c.id?'✓ ':'')+c.name,()=>setCategoryByLine(previous=>({...previous,[r.line]:c.id})))}</View>)}</>}
+        </>}
+      </View>)}
+      <Text style={s.muted}>A possible match is not proof of bank settlement. Matched, ambiguous and previously posted rows cannot be posted here. Transfers require separate manual review.</Text>
+      {review && Object.values(selected).filter(Boolean).length>0 && <View style={s.item}>
+        <Text style={s.title}>Confirm {Object.values(selected).filter(Boolean).length} selected row(s)</Text>
+        <Text style={s.warning}>These entries will change the selected account balance. The server rechecks duplicates and available funds; the whole selection succeeds or none is posted.</Text>
+        {action('Confirm selected rows as transactions',()=>run(postSelected))}
+      </View>}
     </>}
     <Text style={s.heading}>Bank balance reconciliation</Text>
     <Text style={s.muted}>Enter the actual cleared balance shown by your bank for the selected account. This creates one explicit balance adjustment and history record; it does not import CSV rows or prove settlement.</Text>

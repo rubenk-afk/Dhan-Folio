@@ -1,5 +1,7 @@
 # Dhan Folio · Lesson 11
 
+[Reviewed statement row posting](learning/statement-import.md) explains server review, row selection, duplicate protection and atomic posting.
+
 [Local account deletion and privacy review](learning/account-deletion.md) explains the read-only impact preview, confirmation, local erasure and limits.
 
 [Manual currency transfer walkthrough](learning/18-currency-transfers.md) explains account currencies, exact amounts, rates, fees and report limits.

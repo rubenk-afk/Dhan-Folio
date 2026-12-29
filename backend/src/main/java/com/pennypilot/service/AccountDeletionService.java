@@ -28,6 +28,8 @@ public class AccountDeletionService {
             "groupSettlements","upiReviews","receipts"};
     // Children precede parents. Every statement is owner-scoped; restrictive FKs fail the whole transaction.
     private static final String[] DELETE_SQL={
+            "DELETE FROM statement_posted_rows WHERE user_id=:user",
+            "DELETE FROM statement_reviews WHERE user_id=:user",
             "DELETE FROM receipt_attachments WHERE transaction_id IN (SELECT id FROM transactions WHERE user_id=:user) OR shared_expense_id IN (SELECT id FROM shared_expenses WHERE owner_id=:user) OR upi_capture_id IN (SELECT id FROM upi_captures WHERE user_id=:user)",
             "DELETE FROM recurring_occurrences WHERE plan_id IN (SELECT id FROM recurring_plans WHERE user_id=:user)",
             "DELETE FROM shared_expense_splits WHERE shared_expense_id IN (SELECT id FROM shared_expenses WHERE owner_id=:user)",
@@ -78,13 +80,18 @@ public class AccountDeletionService {
         @SuppressWarnings("unchecked") Map<String,Object> profile=(Map<String,Object>)data.get("profile");
         Map<String,Integer> counts=new LinkedHashMap<>();
         for(String section:SECTIONS)counts.put(section,((List<?>)data.get(section)).size());
+        counts.put("statementReviews",jdbc.sql("SELECT COUNT(*) FROM statement_reviews WHERE user_id=:user")
+                .param("user",user).query(Integer.class).single());
+        counts.put("postedStatementRows",jdbc.sql("SELECT COUNT(*) FROM statement_posted_rows WHERE user_id=:user")
+                .param("user",user).query(Integer.class).single());
         List<String> sessions=jdbc.sql("SELECT id FROM auth_sessions WHERE user_id=:user AND expires_at>:now ORDER BY id")
                 .param("user",user).param("now",Instant.now().getEpochSecond()).query(String.class).list();
         boolean linked=jdbc.sql("SELECT google_subject IS NOT NULL OR supabase_subject IS NOT NULL FROM users WHERE id=:user")
                 .param("user",user).query(Boolean.class).single();
         data.remove("exportedAt"); // The timestamp is generated for each export and is not financial state.
         return new Snapshot((String)profile.get("email"),counts,sessions.size(),linked,
-                hash(json.writeValueAsString(data)+"|"+json.writeValueAsString(sessions)+"|"+linked));
+                hash(json.writeValueAsString(data)+"|"+json.writeValueAsString(counts)+"|"+
+                        json.writeValueAsString(sessions)+"|"+linked));
     }
     @Transactional
     public Preview preview(long user,UUID session){

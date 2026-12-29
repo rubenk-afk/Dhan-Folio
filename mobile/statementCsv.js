@@ -40,6 +40,10 @@ function parse(text){
     return {date,description,debit:debit||'',credit:credit||'',cents,direction:debit?'debit':'credit'};
   });
 }
+function toReviewRows(text){
+  return parse(text).map(row=>({date:row.date,description:row.description,
+    ...(row.debit?{debit:row.debit}:{credit:row.credit})}));
+}
 function ledgerSide(t,accountId){
   const debit=t.sourceAccountId===accountId,credit=t.destinationAccountId===accountId;
   if(debit===credit)return null;
@@ -68,4 +72,4 @@ function exportLedger(transactions,accountId){
   });
   return [header.join(','),...rows.map(row=>row.map(escape).join(','))].join('\r\n')+'\r\n';
 }
-module.exports={parse,compare,exportLedger};
+module.exports={parse,toReviewRows,compare,exportLedger};
