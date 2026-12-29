@@ -74,4 +74,43 @@ class BackupValidationTests {
         var unsupported=core();rows(unsupported,"friends").add(Map.of("id",10,"name","Fictional friend"));
         assertThrows(ResponseStatusException.class,()->restorable(unsupported));
     }
+    private Map<String,Object> linked(){
+        var data=core();rows(data,"accounts").get(0).put("balance","82.00");
+        rows(data,"loans").add(new LinkedHashMap<>(Map.of("id",6,"opening_account_id",1,"direction","LENT",
+                "party","Fictional friend","principal","10.00","outstanding","6.00","currency","INR",
+                "created_at","2026-12-29T00:00:00Z")));
+        rows(data,"loanEvents").add(new LinkedHashMap<>(Map.of("id",7,"loan_id",6,"account_id",1,"kind","OPEN",
+                "amount","10.00","account_delta","-10.00","balance_after","80.00",
+                "created_at","2026-12-29T01:00:00Z")));
+        rows(data,"loanEvents").add(new LinkedHashMap<>(Map.of("id",8,"loan_id",6,"account_id",1,"kind","REPAY",
+                "amount","4.00","account_delta","4.00","balance_after","84.00",
+                "created_at","2026-12-29T02:00:00Z")));
+        rows(data,"reconciliations").add(new LinkedHashMap<>(Map.of("id",9,"account_id",1,
+                "before_balance","84.00","after_balance","82.00","created_at","2026-12-29T03:00:00Z")));
+        rows(data,"savingsGoals").add(new LinkedHashMap<>(Map.of("id",10,"account_id",1,"name","Fictional goal",
+                "target_amount","200.00","archived",false,"created_at","2026-12-29T04:00:00Z")));
+        return data;
+    }
+    @Test void linkedLoanGoalAndReconciliationMustBalanceAndMatchParent(){
+        assertDoesNotThrow(()->restorable(linked()));
+        var wrongDelta=linked();rows(wrongDelta,"loanEvents").get(1).put("account_delta","5.00");
+        assertThrows(ResponseStatusException.class,()->restorable(wrongDelta));
+        var wrongPrincipal=linked();rows(wrongPrincipal,"loans").get(0).put("outstanding","7.00");
+        assertThrows(ResponseStatusException.class,()->restorable(wrongPrincipal));
+        var duplicateOpen=linked();rows(duplicateOpen,"loanEvents").get(1).put("kind","OPEN");
+        assertThrows(ResponseStatusException.class,()->restorable(duplicateOpen));
+        var prematureRepayment=linked();rows(prematureRepayment,"loanEvents").get(0).put("kind","REPAY");
+        assertThrows(ResponseStatusException.class,()->restorable(prematureRepayment));
+        var wrongBalance=linked();rows(wrongBalance,"reconciliations").get(0).put("after_balance","81.00");
+        assertThrows(ResponseStatusException.class,()->restorable(wrongBalance));
+        var duplicateGoal=linked();rows(duplicateGoal,"savingsGoals").add(new LinkedHashMap<>(rows(duplicateGoal,"savingsGoals").get(0)));
+        rows(duplicateGoal,"savingsGoals").get(1).put("id",11);
+        assertThrows(ResponseStatusException.class,()->restorable(duplicateGoal));
+        var brokenLink=linked();rows(brokenLink,"reconciliations").get(0).put("account_id",999);
+        assertThrows(ResponseStatusException.class,()->restorable(brokenLink));
+        var unknownSection=linked();unknownSection.put("futureFinancialRecords",List.of(Map.of("id",12)));
+        assertThrows(ResponseStatusException.class,()->restorable(unknownSection));
+        var unknownField=linked();rows(unknownField,"loans").get(0).put("interest_due","9.00");
+        assertThrows(ResponseStatusException.class,()->restorable(unknownField));
+    }
 }

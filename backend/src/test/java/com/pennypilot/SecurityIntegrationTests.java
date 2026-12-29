@@ -222,7 +222,7 @@ class SecurityIntegrationTests extends MySqlIntegrationTest {
                 ()->encryptedBackups.preview(owner.getId(),passphrase,oversized)).getStatusCode().value());
         assertEquals(0,new java.math.BigDecimal("100").compareTo(accounts.findById(account).orElseThrow().getBalance()));
     }
-    @Test void encryptedCoreLedgerRestoresOnlyAfterPreviewIntoEmptyFixtureAndReplayIsSafe() throws Exception {
+    @Test void encryptedLinkedLedgerRestoresOnlyAfterPreviewIntoEmptyFixtureAndReplayIsSafe() throws Exception {
         String passphrase="fictional restore phrase 123";
         jdbc.sql("UPDATE accounts SET opening_balance=100,created_at=UTC_TIMESTAMP(6) WHERE id=:id")
                 .param("id",account).update();
@@ -237,6 +237,20 @@ class SecurityIntegrationTests extends MySqlIntegrationTest {
                 "{\"amount\":\"2.50\",\"reason\":\"Fictional return\"}").statusCode());
         jdbc.sql("INSERT INTO budgets(limit_amount,budget_month,budget_year,category_id,user_id) VALUES(50,12,2026,:category,:user)")
                 .param("category",category).param("user",owner.getId()).update();
+        jdbc.sql("INSERT INTO loans(user_id,opening_account_id,direction,party,principal,outstanding,currency,created_at) VALUES(:user,:account,'LENT','Fictional friend',10,6,'INR',UTC_TIMESTAMP(6))")
+                .param("user",owner.getId()).param("account",account).update();
+        long originalLoan=jdbc.sql("SELECT id FROM loans WHERE user_id=:user").param("user",owner.getId()).query(Long.class).single();
+        jdbc.sql("INSERT INTO loan_events(loan_id,user_id,account_id,request_id,request_fingerprint,kind,amount,account_delta,balance_after,created_at) VALUES(:loan,:user,:account,:key,:fingerprint,'OPEN',10,-10,80,UTC_TIMESTAMP(6))")
+                .param("loan",originalLoan).param("user",owner.getId()).param("account",account)
+                .param("key",UUID.randomUUID().toString()).param("fingerprint","a".repeat(64)).update();
+        jdbc.sql("INSERT INTO loan_events(loan_id,user_id,account_id,request_id,request_fingerprint,kind,amount,account_delta,balance_after,created_at) VALUES(:loan,:user,:account,:key,:fingerprint,'REPAY',4,4,84,UTC_TIMESTAMP(6))")
+                .param("loan",originalLoan).param("user",owner.getId()).param("account",account)
+                .param("key",UUID.randomUUID().toString()).param("fingerprint","b".repeat(64)).update();
+        jdbc.sql("INSERT INTO account_reconciliations(account_id,request_id,before_balance,after_balance,note,created_at) VALUES(:account,:key,84,82,'Fictional count',UTC_TIMESTAMP(6))")
+                .param("account",account).param("key",UUID.randomUUID().toString()).update();
+        jdbc.sql("INSERT INTO savings_goals(user_id,account_id,name,target_amount,archived,created_at) VALUES(:user,:account,'Fictional recovery drill goal',200,0,UTC_TIMESTAMP(6))")
+                .param("user",owner.getId()).param("account",account).update();
+        jdbc.sql("UPDATE accounts SET balance=82 WHERE id=:account").param("account",account).update();
         assertEquals(200,call("POST","/api/security/reauth",bearer(token),
                 "{\"password\":\"Test-only-Password1!\"}").statusCode());
         JsonNode backup=body(call("POST","/api/privacy/backup",bearer(token),
@@ -248,6 +262,10 @@ class SecurityIntegrationTests extends MySqlIntegrationTest {
         // This test uses a disposable account. Clear only its fixture rows to model a fresh empty ledger.
         jdbc.sql("DELETE FROM refunds WHERE user_id=:user").param("user",owner.getId()).update();
         jdbc.sql("DELETE FROM budgets WHERE user_id=:user").param("user",owner.getId()).update();
+        jdbc.sql("DELETE FROM account_reconciliations WHERE account_id=:account").param("account",account).update();
+        jdbc.sql("DELETE FROM savings_goals WHERE user_id=:user").param("user",owner.getId()).update();
+        jdbc.sql("DELETE FROM loan_events WHERE user_id=:user").param("user",owner.getId()).update();
+        jdbc.sql("DELETE FROM loans WHERE user_id=:user").param("user",owner.getId()).update();
         jdbc.sql("DELETE FROM transactions WHERE user_id=:user").param("user",owner.getId()).update();
         jdbc.sql("DELETE FROM categories WHERE user_id=:user").param("user",owner.getId()).update();
         jdbc.sql("DELETE FROM accounts WHERE user_id=:user").param("user",owner.getId()).update();
@@ -268,11 +286,32 @@ class SecurityIntegrationTests extends MySqlIntegrationTest {
         assertEquals(409,call("POST","/api/privacy/backup/restore",bearer(token),json.writeValueAsString(input)).statusCode());
         assertEquals(0,jdbc.sql("SELECT COUNT(*) FROM transactions WHERE user_id=:user").param("user",owner.getId()).query(Integer.class).single());
         jdbc.sql("DELETE FROM accounts WHERE user_id=:user").param("user",owner.getId()).update();
+        // Force a late insert failure to prove accounts, transactions and loan rows roll back together.
+        jdbc.sql("ALTER TABLE savings_goals ADD CONSTRAINT fixture_restore_goal_limit " +
+                "CHECK (name <> 'Fictional recovery drill goal')").update();
+        try {
+            assertEquals(500,call("POST","/api/privacy/backup/restore",bearer(token),json.writeValueAsString(input)).statusCode());
+        } finally {
+            jdbc.sql("ALTER TABLE savings_goals DROP CHECK fixture_restore_goal_limit").update();
+        }
+        assertEquals(0,jdbc.sql("SELECT COUNT(*) FROM accounts WHERE user_id=:user").param("user",owner.getId()).query(Integer.class).single());
+        assertEquals(0,jdbc.sql("SELECT COUNT(*) FROM loans WHERE user_id=:user").param("user",owner.getId()).query(Integer.class).single());
         var restore=call("POST","/api/privacy/backup/restore",bearer(token),json.writeValueAsString(input));
         assertEquals(200,restore.statusCode(),restore.body());assertEquals("RESTORED",body(restore).get("status").asText());
         assertEquals(1,jdbc.sql("SELECT COUNT(*) FROM accounts WHERE user_id=:user").param("user",owner.getId()).query(Integer.class).single());
         assertEquals(1,jdbc.sql("SELECT COUNT(*) FROM refunds WHERE user_id=:user").param("user",owner.getId()).query(Integer.class).single());
-        assertEquals(0,new java.math.BigDecimal("90.00").compareTo(jdbc.sql("SELECT balance FROM accounts WHERE user_id=:user")
+        long restoredAccount=jdbc.sql("SELECT id FROM accounts WHERE user_id=:user").param("user",owner.getId()).query(Long.class).single();
+        long restoredLoan=jdbc.sql("SELECT id FROM loans WHERE user_id=:user").param("user",owner.getId()).query(Long.class).single();
+        assertNotEquals(account,restoredAccount);assertNotEquals(originalLoan,restoredLoan);
+        assertEquals(2,jdbc.sql("SELECT COUNT(*) FROM loan_events WHERE loan_id=:loan AND account_id=:account AND user_id=:user")
+                .param("loan",restoredLoan).param("account",restoredAccount).param("user",owner.getId()).query(Integer.class).single());
+        assertEquals(1,jdbc.sql("SELECT COUNT(*) FROM savings_goals WHERE user_id=:user AND account_id=:account")
+                .param("user",owner.getId()).param("account",restoredAccount).query(Integer.class).single());
+        assertEquals(1,jdbc.sql("SELECT COUNT(*) FROM account_reconciliations WHERE account_id=:account")
+                .param("account",restoredAccount).query(Integer.class).single());
+        assertEquals(0,new java.math.BigDecimal("6.00").compareTo(jdbc.sql("SELECT outstanding FROM loans WHERE id=:loan")
+                .param("loan",restoredLoan).query(java.math.BigDecimal.class).single()));
+        assertEquals(0,new java.math.BigDecimal("82.00").compareTo(jdbc.sql("SELECT balance FROM accounts WHERE user_id=:user")
                 .param("user",owner.getId()).query(java.math.BigDecimal.class).single()));
         assertEquals("ALREADY_RESTORED",body(call("POST","/api/privacy/backup/restore",bearer(token),
                 json.writeValueAsString(input))).get("status").asText());
