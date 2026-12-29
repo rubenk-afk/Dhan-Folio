@@ -531,6 +531,23 @@ class SecurityIntegrationTests extends MySqlIntegrationTest {
         assertEquals(0, new java.math.BigDecimal("98.75").compareTo(accounts.findById(account).orElseThrow().getBalance()));
         assertEquals(0, body(call("GET", "/api/transactions", bearer(token), null)).size());
     }
+    @Test void simultaneousReconciliationsCannotBothApplyTheSameStartingBalance() throws Exception {
+        String path="/api/accounts/"+account+"/reconciliations";
+        var start=new java.util.concurrent.CountDownLatch(1);
+        try(var pool=java.util.concurrent.Executors.newFixedThreadPool(2)){
+            var first=pool.submit(()->{
+                start.await();return call("POST",path,bearer(token),json.writeValueAsString(Map.of(
+                        "requestId",UUID.randomUUID().toString(),"expectedBalance","100.00","actualBalance","98.00"))).statusCode();
+            });
+            var second=pool.submit(()->{
+                start.await();return call("POST",path,bearer(token),json.writeValueAsString(Map.of(
+                        "requestId",UUID.randomUUID().toString(),"expectedBalance","100.00","actualBalance","97.00"))).statusCode();
+            });
+            start.countDown();
+            assertEquals(Set.of(200,409),Set.of(first.get(),second.get()));
+        }
+        assertEquals(1,body(call("GET",path,bearer(token),null)).size());
+    }
 
     @Test void googleChallengeCannotBeReusedOrMergeAccountsByEmail() throws Exception {
         String email = UUID.randomUUID() + "@example.invalid";

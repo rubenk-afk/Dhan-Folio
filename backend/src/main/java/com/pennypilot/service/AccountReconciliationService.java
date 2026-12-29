@@ -37,6 +37,12 @@ public class AccountReconciliationService {
 
     @Transactional
     public Entry reconcile(long userId, long accountId, Request input) {
+        // Serialize adjustments with ledger writes and other reconciliation requests.
+        jdbc.sql("SELECT id FROM users WHERE id=:user FOR UPDATE").param("user",userId).query(Long.class)
+                .optional().orElseThrow(AccountReconciliationService::missing);
+        jdbc.sql("SELECT id FROM accounts WHERE id=:id AND user_id=:user FOR UPDATE")
+                .param("id",accountId).param("user",userId).query(Long.class)
+                .optional().orElseThrow(AccountReconciliationService::missing);
         var account = accounts.findByIdAndUser_Id(accountId, userId).orElseThrow(AccountReconciliationService::missing);
         String note = input.note() == null || input.note().isBlank() ? null : input.note().trim();
         var existing = jdbc.sql("SELECT before_balance, after_balance, note, created_at FROM account_reconciliations WHERE account_id = :id AND request_id = :key")
