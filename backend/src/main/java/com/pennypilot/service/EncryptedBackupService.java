@@ -32,7 +32,7 @@ public class EncryptedBackupService {
     private static final String[] SECTIONS={"accounts","categories","transactions","refunds","budgets",
             "reconciliations","loans","loanEvents","savingsGoals","currencyTransfers","recurringPlans",
             "recurringOccurrences","friends","groups","groupMembers","sharedExpenses","sharedSplits",
-            "groupSettlements","upiReviews","receipts"};
+            "groupSettlements","upiReviews","receipts","statementPostedRows"};
     private static final Map<String,Map<String,String>> LINKS=Map.ofEntries(
             Map.entry("transactions",Map.of("category_id","categories","source_account_id","accounts","destination_account_id","accounts")),
             Map.entry("refunds",Map.of("original_transaction_id","transactions","account_id","accounts")),
@@ -49,7 +49,8 @@ public class EncryptedBackupService {
             Map.entry("sharedSplits",Map.of("shared_expense_id","sharedExpenses","friend_id","friends")),
             Map.entry("groupSettlements",Map.of("group_id","groups","from_friend_id","friends","to_friend_id","friends")),
             Map.entry("upiReviews",Map.of("linked_transaction_id","transactions","possible_duplicate_of_capture_id","upiReviews")),
-            Map.entry("receipts",Map.of("transaction_id","transactions","shared_expense_id","sharedExpenses","upi_capture_id","upiReviews"))
+            Map.entry("receipts",Map.of("transaction_id","transactions","shared_expense_id","sharedExpenses","upi_capture_id","upiReviews")),
+            Map.entry("statementPostedRows",Map.of("account_id","accounts","transaction_id","transactions"))
     );
     private static final Map<String,Set<String>> REQUIRED_LINKS=Map.ofEntries(
             Map.entry("refunds",Set.of("original_transaction_id","account_id")),
@@ -63,7 +64,8 @@ public class EncryptedBackupService {
             Map.entry("groupMembers",Set.of("group_id","friend_id")),
             Map.entry("sharedExpenses",Set.of("group_id")),
             Map.entry("sharedSplits",Set.of("shared_expense_id")),
-            Map.entry("groupSettlements",Set.of("group_id"))
+            Map.entry("groupSettlements",Set.of("group_id")),
+            Map.entry("statementPostedRows",Set.of("account_id","transaction_id"))
     );
     private final JsonMapper json;
     private final PrivacyExportService exports;
@@ -131,17 +133,22 @@ public class EncryptedBackupService {
     }
     static Map<String,Integer> validate(JsonNode root){
         if(root==null || !root.isObject() || !"dhan-folio-user-export".equals(root.path("format").asText()) ||
-                root.path("version").asInt()!=1 || !root.path("profile").isObject() ||
+                (root.path("version").asInt()!=1 && root.path("version").asInt()!=2) || !root.path("profile").isObject() ||
                 root.path("profile").path("email").asText().isBlank() || root.path("exportedAt").asText().isBlank())throw bad();
         try{Instant.parse(root.path("exportedAt").asText());}catch(Exception invalid){throw bad();}
         Map<String,Set<Long>> ids=new LinkedHashMap<>();Map<String,Integer> counts=new LinkedHashMap<>();
-        for(String section:SECTIONS){JsonNode rows=root.path(section);if(!rows.isArray())throw bad();
+        int version=root.path("version").asInt();
+        for(String section:SECTIONS){JsonNode rows=root.path(section);
+            if(version==1 && "statementPostedRows".equals(section) && rows.isMissingNode()){counts.put(section,0);ids.put(section,Set.of());continue;}
+            if(!rows.isArray())throw bad();
             Set<Long> found=new LinkedHashSet<>();
             Set<String> occurrenceKeys=new LinkedHashSet<>();
             for(JsonNode row:rows){if(!row.isObject())throw bad();
-                if(!"recurringOccurrences".equals(section)){
+                if(!"recurringOccurrences".equals(section) && !"statementPostedRows".equals(section)){
                     JsonNode id=row.path("id");if(!id.isIntegralNumber() || id.asLong()<=0 || !found.add(id.asLong()))throw bad();
-                }else if(!occurrenceKeys.add(row.path("plan_id").asText()+"|"+row.path("due_date").asText()))throw bad();
+                }else if(!occurrenceKeys.add("statementPostedRows".equals(section)?
+                        row.path("account_id").asText()+"|"+row.path("row_hash").asText():
+                        row.path("plan_id").asText()+"|"+row.path("due_date").asText()))throw bad();
             }
             ids.put(section,found);counts.put(section,rows.size());
         }

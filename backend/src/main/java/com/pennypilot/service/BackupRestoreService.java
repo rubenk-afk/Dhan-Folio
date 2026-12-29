@@ -9,6 +9,7 @@ import tools.jackson.databind.JsonNode;
 import tools.jackson.databind.json.JsonMapper;
 
 import java.math.BigDecimal;
+import java.math.RoundingMode;
 import java.nio.charset.StandardCharsets;
 import java.security.MessageDigest;
 import java.security.NoSuchAlgorithmException;
@@ -22,29 +23,38 @@ import java.util.LinkedHashMap;
 import java.util.Map;
 import java.util.Set;
 import java.util.UUID;
+import java.util.Base64;
 
 /** Restores supported linked ledger records into an empty account. Every other populated section fails closed. */
 @Service
 public class BackupRestoreService {
     private static final Set<String> SUPPORTED=Set.of("accounts","categories","transactions","refunds","budgets",
-            "reconciliations","loans","loanEvents","savingsGoals");
+            "reconciliations","loans","loanEvents","savingsGoals","currencyTransfers","recurringPlans",
+            "recurringOccurrences","receipts","statementPostedRows");
     private static final String[] SECTIONS={"accounts","categories","transactions","refunds","budgets",
             "reconciliations","loans","loanEvents","savingsGoals","currencyTransfers","recurringPlans",
             "recurringOccurrences","friends","groups","groupMembers","sharedExpenses","sharedSplits",
-            "groupSettlements","upiReviews","receipts"};
+            "groupSettlements","upiReviews","receipts","statementPostedRows"};
     private static final Set<String> CURRENCIES=Set.of("INR","USD","EUR","GBP","AED");
-    private static final Map<String,Set<String>> RESTORED_FIELDS=Map.of(
-            "accounts",Set.of("id","name","type","archived","balance","opening_balance","currency","provider","created_at"),
-            "categories",Set.of("id","name","type","archived"),
-            "transactions",Set.of("id","type","amount","category_id","source_account_id","destination_account_id",
-                    "description","merchant","note","payment_source","occurred_at","created_at","revision","deleted_at"),
-            "refunds",Set.of("id","original_transaction_id","account_id","amount","reason","created_at"),
-            "budgets",Set.of("id","category_id","limit_amount","budget_year","budget_month","rollover_mode",
-                    "period_start","period_end","planned_amount"),
-            "reconciliations",Set.of("id","account_id","before_balance","after_balance","note","created_at"),
-            "loans",Set.of("id","opening_account_id","direction","party","principal","outstanding","currency","created_at"),
-            "loanEvents",Set.of("id","loan_id","account_id","kind","amount","account_delta","balance_after","created_at"),
-            "savingsGoals",Set.of("id","account_id","name","target_amount","archived","created_at"));
+    private static final Map<String,Set<String>> RESTORED_FIELDS=Map.ofEntries(
+            Map.entry("accounts",Set.of("id","name","type","archived","balance","opening_balance","currency","provider","created_at")),
+            Map.entry("categories",Set.of("id","name","type","archived")),
+            Map.entry("transactions",Set.of("id","type","amount","category_id","source_account_id","destination_account_id",
+                    "description","merchant","note","payment_source","occurred_at","created_at","revision","deleted_at")),
+            Map.entry("refunds",Set.of("id","original_transaction_id","account_id","amount","reason","created_at")),
+            Map.entry("budgets",Set.of("id","category_id","limit_amount","budget_year","budget_month","rollover_mode",
+                    "period_start","period_end","planned_amount")),
+            Map.entry("reconciliations",Set.of("id","account_id","before_balance","after_balance","note","created_at")),
+            Map.entry("loans",Set.of("id","opening_account_id","direction","party","principal","outstanding","currency","created_at")),
+            Map.entry("loanEvents",Set.of("id","loan_id","account_id","kind","amount","account_delta","balance_after","created_at")),
+            Map.entry("savingsGoals",Set.of("id","account_id","name","target_amount","archived","created_at")),
+            Map.entry("currencyTransfers",Set.of("id","source_account_id","destination_account_id","source_currency",
+                    "destination_currency","source_amount","destination_amount","rate","source_fee","rate_source","created_at")),
+            Map.entry("recurringPlans",Set.of("id","title","type","amount","source_id","destination_id","category_id",
+                    "first_date","next_date","frequency","reminder_days","auto_post","paused","last_error")),
+            Map.entry("recurringOccurrences",Set.of("plan_id","due_date","action","transaction_id")),
+            Map.entry("receipts",Set.of("id","transaction_id","shared_expense_id","upi_capture_id","media_type","image")),
+            Map.entry("statementPostedRows",Set.of("account_id","row_hash","transaction_id","created_at")));
     private final JdbcClient jdbc;
     private final JsonMapper json;
     private final EncryptedBackupService backups;
@@ -104,6 +114,22 @@ public class BackupRestoreService {
             return number.setScale(2);
         }catch(NumberFormatException bad){throw invalid("Invalid backup amount: "+field);}
     }
+    private static BigDecimal rate(JsonNode row){
+        String raw=string(row,"rate",32,false);
+        try{BigDecimal value=new BigDecimal(raw);
+            if(value.signum()<=0 || value.scale()>12 || value.scale()<0 || value.precision()-value.scale()>12)
+                throw invalid("Invalid backup FX rate");
+            return value;
+        }catch(NumberFormatException bad){throw invalid("Invalid backup FX rate");}
+    }
+    private static byte[] receiptImage(JsonNode row){
+        String encoded=string(row,"image",3_000_000,false);
+        try{byte[] image=Base64.getDecoder().decode(encoded);
+            if(!string(row,"media_type",16,false).equals(ReceiptService.validateImage(image)))
+                throw invalid("Receipt image type differs from its contents");
+            return image;
+        }catch(IllegalArgumentException bad){throw invalid("Invalid receipt image encoding");}
+    }
     private static Timestamp time(JsonNode row,String field,boolean optional){
         String value=string(row,field,50,optional);if(value==null)return null;
         try{Instant parsed=Instant.parse(value);int year=parsed.atOffset(ZoneOffset.UTC).getYear();
@@ -126,6 +152,7 @@ public class BackupRestoreService {
     /** Validate every supported row before the first insert, including the final account balance equation. */
     static void validateRestorable(JsonNode root){
         EncryptedBackupService.validate(root);
+        if(root.path("version").asInt()!=2)throw conflict("This older backup lacks statement posting history; create a new backup before restoring");
         Set<String> rootFields=new HashSet<>(Set.of("format","version","exportedAt","profile"));
         rootFields.addAll(Set.of(SECTIONS));
         if(!rootFields.containsAll(root.propertyNames()))throw conflict("Backup has fields this restore version does not understand");
@@ -250,6 +277,84 @@ public class BackupRestoreService {
                     "CREDIT_CARD".equals(accountTypes.get(account)))throw invalid("Invalid savings goal account");
             string(row,"name",120,false);amount(row,"target_amount",true);bool(row,"archived");time(row,"created_at",false);
         }
+        for(JsonNode row:root.path("currencyTransfers")){
+            long source=id(row,"source_account_id"),destination=id(row,"destination_account_id");
+            String sourceCurrency=string(row,"source_currency",3,false),destinationCurrency=string(row,"destination_currency",3,false);
+            if(source==destination || sourceCurrency.equals(destinationCurrency) ||
+                    !sourceCurrency.equals(accountCurrencies.get(source)) || !destinationCurrency.equals(accountCurrencies.get(destination)) ||
+                    "CREDIT_CARD".equals(accountTypes.get(source)) || "CREDIT_CARD".equals(accountTypes.get(destination)))
+                throw invalid("Invalid currency transfer accounts");
+            BigDecimal debit=amount(row,"source_amount",true),credit=amount(row,"destination_amount",true);
+            BigDecimal fxRate=rate(row),fee=amount(row,"source_fee",false);
+            if(debit.multiply(fxRate).setScale(2,RoundingMode.HALF_UP).compareTo(credit)!=0 ||
+                    !"MANUAL".equals(string(row,"rate_source",16,false)))throw invalid("Currency transfer rate or source differs");
+            time(row,"created_at",false);add(totals,source,debit.add(fee).negate());add(totals,destination,credit);
+        }
+        Map<Long,JsonNode> plans=new HashMap<>();
+        for(JsonNode row:root.path("recurringPlans")){
+            long plan=id(row,"id");String type=string(row,"type",8,false);
+            oneOf(type,"recurring type",Set.of("EXPENSE","INCOME","TRANSFER"));
+            Long source=optionalId(row,"source_id"),destination=optionalId(row,"destination_id"),category=optionalId(row,"category_id");
+            if((type.equals("EXPENSE") && (source==null || destination!=null)) ||
+                    (type.equals("INCOME") && (source!=null || destination==null)) ||
+                    (type.equals("TRANSFER") && (source==null || destination==null || source.equals(destination) || category!=null)) ||
+                    (category!=null && !type.equals(categoryTypes.get(category))))throw invalid("Invalid recurring plan links");
+            if(source!=null && !currency.equals(accountCurrencies.get(source)) ||
+                    destination!=null && !currency.equals(accountCurrencies.get(destination)))throw invalid("Recurring plan currency differs");
+            string(row,"title",100,false);amount(row,"amount",true);
+            java.sql.Date first=date(row,"first_date",false),next=date(row,"next_date",false);
+            if(first.after(next) || first.toLocalDate().getYear()<2000 || first.toLocalDate().getYear()>2100)
+                throw invalid("Invalid recurring plan dates");
+            oneOf(string(row,"frequency",8,false),"recurring frequency",Set.of("DAILY","WEEKLY","MONTHLY","YEARLY"));
+            int days=integer(row,"reminder_days");if(days<0 || days>7)throw invalid("Invalid recurring reminder days");
+            bool(row,"auto_post");bool(row,"paused");string(row,"last_error",255,true);plans.put(plan,row);
+        }
+        Map<Long,LocalDate> nextDue=new HashMap<>();Set<Long> recordedTransactions=new HashSet<>();
+        for(var entry:plans.entrySet())nextDue.put(entry.getKey(),date(entry.getValue(),"first_date",false).toLocalDate());
+        for(JsonNode row:root.path("recurringOccurrences")){
+            long planId=id(row,"plan_id");JsonNode plan=plans.get(planId);
+            java.sql.Date due=date(row,"due_date",false);
+            if(plan==null || !due.toLocalDate().equals(nextDue.get(planId)) || !due.before(date(plan,"next_date",false)))
+                throw invalid("Invalid recurring occurrence date");
+            nextDue.put(planId,RecurringService.nextDate(date(plan,"first_date",false).toLocalDate(),
+                    due.toLocalDate(),string(plan,"frequency",8,false)));
+            String action=string(row,"action",6,false);oneOf(action,"recurring action",Set.of("RECORD","SKIP"));
+            Long transaction=optionalId(row,"transaction_id");
+            if(action.equals("SKIP") && transaction!=null || action.equals("RECORD") && transaction==null)
+                throw invalid("Recurring occurrence action differs from transaction");
+            if(transaction!=null){JsonNode entry=transactions.get(transaction);
+                if(entry==null || !recordedTransactions.add(transaction) ||
+                        time(entry,"deleted_at",true)!=null ||
+                        !time(entry,"occurred_at",false).toInstant().atZone(RecurringService.ZONE).toLocalDate().equals(due.toLocalDate()) ||
+                        !"MANUAL".equals(entry.path("payment_source").asText()) ||
+                        !plan.path("type").asText().equals(entry.path("type").asText()) ||
+                        amount(plan,"amount",true).compareTo(amount(entry,"amount",true))!=0 ||
+                        !java.util.Objects.equals(optionalId(plan,"source_id"),optionalId(entry,"source_account_id")) ||
+                        !java.util.Objects.equals(optionalId(plan,"destination_id"),optionalId(entry,"destination_account_id")) ||
+                        !java.util.Objects.equals(optionalId(plan,"category_id"),optionalId(entry,"category_id")))
+                    throw invalid("Recurring occurrence transaction differs from plan");
+            }
+        }
+        for(var entry:plans.entrySet())if(!nextDue.get(entry.getKey()).equals(date(entry.getValue(),"next_date",false).toLocalDate()))
+            throw invalid("Recurring next date differs from occurrence history");
+        Set<Long> receiptTargets=new HashSet<>();
+        for(JsonNode row:root.path("receipts")){
+            Long transaction=optionalId(row,"transaction_id");
+            if(transaction==null || optionalId(row,"shared_expense_id")!=null || optionalId(row,"upi_capture_id")!=null ||
+                    !receiptTargets.add(transaction))throw conflict("Only one receipt per manual transaction can be restored");
+            receiptImage(row);
+        }
+        for(JsonNode row:root.path("statementPostedRows")){
+            long account=id(row,"account_id"),transaction=id(row,"transaction_id");
+            JsonNode entry=transactions.get(transaction);String fingerprint=string(row,"row_hash",64,false);
+            if(!fingerprint.matches("[0-9a-f]{64}") || entry==null ||
+                    !("EXPENSE".equals(entry.path("type").asText()) && optionalId(entry,"source_account_id")!=null &&
+                            optionalId(entry,"source_account_id")==account ||
+                      "INCOME".equals(entry.path("type").asText()) && optionalId(entry,"destination_account_id")!=null &&
+                            optionalId(entry,"destination_account_id")==account) ||
+                    !currency.equals(accountCurrencies.get(account)))throw invalid("Invalid posted statement row link");
+            time(row,"created_at",false);
+        }
         for(JsonNode row:root.path("accounts"))if(totals.get(id(row,"id")).compareTo(amount(row,"balance",false))!=0)
             throw invalid("Account balance does not match opening balance and ledger movements");
     }
@@ -369,6 +474,46 @@ public class BackupRestoreService {
                 .param("user",user).param("account",mapped(accounts,id(row,"account_id")))
                 .param("name",string(row,"name",120,false)).param("target",amount(row,"target_amount",true))
                 .param("archived",bool(row,"archived")).param("created",time(row,"created_at",false)).update();
+        for(JsonNode row:snapshot.path("currencyTransfers"))jdbc.sql("INSERT INTO fx_transfers(user_id,source_account_id,destination_account_id,request_id,fingerprint,source_currency,destination_currency,source_amount,destination_amount,rate,source_fee,rate_source,created_at) "+
+                "VALUES(:user,:source,:destination,:key,:fingerprint,:sourceCurrency,:destinationCurrency,:debit,:credit,:rate,:fee,:rateSource,:created)")
+                .param("user",user).param("source",mapped(accounts,id(row,"source_account_id")))
+                .param("destination",mapped(accounts,id(row,"destination_account_id")))
+                .param("key",UUID.nameUUIDFromBytes(("restore-fx|"+user+"|"+id(row,"id")).getBytes(StandardCharsets.UTF_8)).toString())
+                .param("fingerprint",hash(json.writeValueAsString(row)))
+                .param("sourceCurrency",string(row,"source_currency",3,false))
+                .param("destinationCurrency",string(row,"destination_currency",3,false))
+                .param("debit",amount(row,"source_amount",true)).param("credit",amount(row,"destination_amount",true))
+                .param("rate",rate(row)).param("fee",amount(row,"source_fee",false))
+                .param("rateSource",string(row,"rate_source",16,false)).param("created",time(row,"created_at",false)).update();
+        Map<Long,Long> plans=new HashMap<>();
+        for(JsonNode row:snapshot.path("recurringPlans")){
+            jdbc.sql("INSERT INTO recurring_plans(user_id,client_id,fingerprint,title,type,amount,source_id,destination_id,category_id,first_date,next_date,frequency,reminder_days,auto_post,paused,last_error) "+
+                    "VALUES(:user,:key,:fingerprint,:title,:type,:amount,:source,:destination,:category,:first,:next,:frequency,:days,:auto,:paused,:error)")
+                    .param("user",user)
+                    .param("key",UUID.nameUUIDFromBytes(("restore-recurring|"+user+"|"+id(row,"id")).getBytes(StandardCharsets.UTF_8)).toString())
+                    .param("fingerprint",hash(json.writeValueAsString(row))).param("title",string(row,"title",100,false))
+                    .param("type",string(row,"type",8,false)).param("amount",amount(row,"amount",true))
+                    .param("source",mapped(accounts,optionalId(row,"source_id")))
+                    .param("destination",mapped(accounts,optionalId(row,"destination_id")))
+                    .param("category",mapped(categories,optionalId(row,"category_id")))
+                    .param("first",date(row,"first_date",false)).param("next",date(row,"next_date",false))
+                    .param("frequency",string(row,"frequency",8,false)).param("days",integer(row,"reminder_days"))
+                    .param("auto",bool(row,"auto_post")).param("paused",bool(row,"paused"))
+                    .param("error",string(row,"last_error",255,true)).update();
+            plans.put(id(row,"id"),lastId());
+        }
+        for(JsonNode row:snapshot.path("recurringOccurrences"))jdbc.sql("INSERT INTO recurring_occurrences(plan_id,due_date,action,transaction_id) VALUES(:plan,:due,:action,:transaction)")
+                .param("plan",mapped(plans,id(row,"plan_id"))).param("due",date(row,"due_date",false))
+                .param("action",string(row,"action",6,false))
+                .param("transaction",mapped(transactions,optionalId(row,"transaction_id"))).update();
+        for(JsonNode row:snapshot.path("receipts"))jdbc.sql("INSERT INTO receipt_attachments(transaction_id,media_type,image) VALUES(:transaction,:type,:image)")
+                .param("transaction",mapped(transactions,id(row,"transaction_id")))
+                .param("type",string(row,"media_type",16,false)).param("image",receiptImage(row)).update();
+        for(JsonNode row:snapshot.path("statementPostedRows"))jdbc.sql("INSERT INTO statement_posted_rows(user_id,account_id,row_hash,transaction_id,created_at) VALUES(:user,:account,:hash,:transaction,:created)")
+                .param("user",user).param("account",mapped(accounts,id(row,"account_id")))
+                .param("hash",string(row,"row_hash",64,false))
+                .param("transaction",mapped(transactions,id(row,"transaction_id")))
+                .param("created",time(row,"created_at",false)).update();
         jdbc.sql("UPDATE backup_restore_grants SET consumed_at=UTC_TIMESTAMP(6) WHERE token_hash=:token")
                 .param("token",hash(token)).update();
         Map<String,Integer> restored=new LinkedHashMap<>();

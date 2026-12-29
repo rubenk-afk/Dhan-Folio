@@ -88,7 +88,7 @@ public class ReceiptService {
                 .orElseThrow(ReceiptService::notFound);
     }
 
-    private static String validateImage(byte[] image) {
+    static String validateImage(byte[] image) {
         if (image.length > MAX_BYTES) throw new ResponseStatusException(HttpStatus.PAYLOAD_TOO_LARGE);
         try (var stream = new MemoryCacheImageInputStream(new ByteArrayInputStream(image))) {
             var readers = ImageIO.getImageReaders(stream);

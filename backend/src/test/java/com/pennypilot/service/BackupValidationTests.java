@@ -3,6 +3,9 @@ package com.pennypilot.service;
 import org.junit.jupiter.api.Test;
 import org.springframework.web.server.ResponseStatusException;
 import tools.jackson.databind.json.JsonMapper;
+import javax.imageio.ImageIO;
+import java.awt.image.BufferedImage;
+import java.io.ByteArrayOutputStream;
 import java.util.ArrayList;
 import java.util.LinkedHashMap;
 import java.util.List;
@@ -14,9 +17,9 @@ class BackupValidationTests {
     private static final String[] SECTIONS={"accounts","categories","transactions","refunds","budgets",
             "reconciliations","loans","loanEvents","savingsGoals","currencyTransfers","recurringPlans",
             "recurringOccurrences","friends","groups","groupMembers","sharedExpenses","sharedSplits",
-            "groupSettlements","upiReviews","receipts"};
+            "groupSettlements","upiReviews","receipts","statementPostedRows"};
     private Map<String,Object> fixture(){Map<String,Object> data=new LinkedHashMap<>();
-        data.put("format","dhan-folio-user-export");data.put("version",1);
+        data.put("format","dhan-folio-user-export");data.put("version",2);
         data.put("profile",Map.of("email","demo@example.invalid"));data.put("exportedAt","2026-12-29T00:00:00Z");
         for(String section:SECTIONS)data.put(section,new ArrayList<Map<String,Object>>());
         return data;
@@ -25,7 +28,12 @@ class BackupValidationTests {
     @SuppressWarnings("unchecked") private static List<Map<String,Object>> rows(Map<String,Object> data,String section){
         return (List<Map<String,Object>>)data.get(section);
     }
-    @Test void validEmptySnapshotHasAllSections(){assertEquals(20,validate(fixture()).size());}
+    @Test void validEmptySnapshotHasAllSections(){assertEquals(21,validate(fixture()).size());
+        var legacy=fixture();legacy.put("version",1);legacy.remove("statementPostedRows");
+        assertEquals(21,validate(legacy).size());
+        rows(legacy,"accounts").add(Map.of("id",1));
+        assertThrows(ResponseStatusException.class,()->restorable(legacy));
+    }
     @Test void duplicateIdsAndBrokenLinksFailClosed(){
         var duplicate=fixture();rows(duplicate,"accounts").add(Map.of("id",1));rows(duplicate,"accounts").add(Map.of("id",1));
         assertThrows(ResponseStatusException.class,()->validate(duplicate));
@@ -112,5 +120,49 @@ class BackupValidationTests {
         assertThrows(ResponseStatusException.class,()->restorable(unknownSection));
         var unknownField=linked();rows(unknownField,"loans").get(0).put("interest_due","9.00");
         assertThrows(ResponseStatusException.class,()->restorable(unknownField));
+    }
+    @Test void currencyTransferMustRetainExactRateFeeCurrenciesAndBalance(){
+        var valid=core();rows(valid,"accounts").get(0).put("balance","69.00");
+        rows(valid,"accounts").add(new LinkedHashMap<>(Map.of("id",6,"name","Foreign bank","type","BANK",
+                "archived",false,"opening_balance","50.00","balance","60.00","currency","USD")));
+        rows(valid,"currencyTransfers").add(new LinkedHashMap<>(Map.ofEntries(Map.entry("id",7),Map.entry("source_account_id",1),
+                Map.entry("destination_account_id",6),Map.entry("source_currency","INR"),Map.entry("destination_currency","USD"),
+                Map.entry("source_amount","20.00"),Map.entry("destination_amount","10.00"),Map.entry("rate","0.5"),
+                Map.entry("source_fee","1.00"),Map.entry("rate_source","MANUAL"),Map.entry("created_at","2026-12-29T00:00:00Z"))));
+        assertDoesNotThrow(()->restorable(valid));
+        var wrongRate=valid;rows(wrongRate,"currencyTransfers").get(0).put("rate","0.6");
+        assertThrows(ResponseStatusException.class,()->restorable(wrongRate));
+        var wrongCurrency=core();rows(wrongCurrency,"accounts").get(0).put("balance","69.00");
+        rows(wrongCurrency,"accounts").add(new LinkedHashMap<>(Map.of("id",6,"name","Foreign bank","type","BANK",
+                "archived",false,"opening_balance","50.00","balance","60.00","currency","USD")));
+        rows(wrongCurrency,"currencyTransfers").add(new LinkedHashMap<>(rows(valid,"currencyTransfers").get(0)));
+        rows(wrongCurrency,"currencyTransfers").get(0).put("rate","0.5");
+        rows(wrongCurrency,"currencyTransfers").get(0).put("destination_currency","EUR");
+        assertThrows(ResponseStatusException.class,()->restorable(wrongCurrency));
+    }
+    @Test void recurringPlanAndOccurrenceMustLinkToMatchingRecordedTransaction(){
+        var valid=core();rows(valid,"recurringPlans").add(new LinkedHashMap<>(Map.ofEntries(Map.entry("id",6),Map.entry("title","Fictional food"),
+                Map.entry("type","EXPENSE"),Map.entry("amount","12.50"),Map.entry("source_id",1),Map.entry("category_id",2),
+                Map.entry("first_date","2026-12-29"),Map.entry("next_date","2026-12-30"),Map.entry("frequency","DAILY"),
+                Map.entry("reminder_days",1),Map.entry("auto_post",false),Map.entry("paused",false))));
+        rows(valid,"recurringOccurrences").add(new LinkedHashMap<>(Map.of("plan_id",6,"due_date","2026-12-29",
+                "action","RECORD","transaction_id",3)));
+        assertDoesNotThrow(()->restorable(valid));
+        rows(valid,"recurringOccurrences").get(0).put("action","SKIP");
+        assertThrows(ResponseStatusException.class,()->restorable(valid));
+    }
+    @Test void receiptAndStatementMarkerRequireOwnedValidTransactionLinks() throws Exception {
+        var valid=core();var png=new ByteArrayOutputStream();
+        ImageIO.write(new BufferedImage(1,1,BufferedImage.TYPE_INT_RGB),"png",png);
+        rows(valid,"receipts").add(new LinkedHashMap<>(Map.of("id",6,"transaction_id",3,
+                "media_type","image/png","image",java.util.Base64.getEncoder().encodeToString(png.toByteArray()))));
+        rows(valid,"statementPostedRows").add(new LinkedHashMap<>(Map.of("account_id",1,"row_hash","a".repeat(64),
+                "transaction_id",3,"created_at","2026-12-29T00:00:00Z")));
+        assertDoesNotThrow(()->restorable(valid));
+        rows(valid,"statementPostedRows").get(0).put("row_hash","bad");
+        assertThrows(ResponseStatusException.class,()->restorable(valid));
+        rows(valid,"statementPostedRows").get(0).put("row_hash","a".repeat(64));
+        rows(valid,"receipts").get(0).put("image","not valid base64");
+        assertThrows(ResponseStatusException.class,()->restorable(valid));
     }
 }
