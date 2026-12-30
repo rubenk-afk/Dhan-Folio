@@ -4,22 +4,23 @@ import {Text,TextInput,useTheme,Button} from './ui';
 import {request} from './api';
 import {decimal} from './money';
 import {randomUUID} from 'expo-crypto';
-import {reversibleLoanEvents} from './loanReversals';
+import {reversibleLoanEvents,cancellableOpening} from './loanReversals';
 
 export default function LoanGoalManager({token,currency,hidden,run,busy,close}){
   const {s}=useTheme();
   const [accounts,setAccounts]=useState([]),[loans,setLoans]=useState(null),[goals,setGoals]=useState([]);
   const [draft,setDraft]=useState(null),[confirm,setConfirm]=useState(false),[events,setEvents]=useState(null);
   const [reversal,setReversal]=useState(null);
+  const [openingCancel,setOpeningCancel]=useState(null);
   const money=v=>hidden?'••••':currency+' '+v;
   async function load(){
     const [a,l,g]=await Promise.all([request('accounts',token),request('loans',token),request('goals',token)]);
-    setAccounts(a.filter(x=>x.type!=='CREDIT_CARD'&&x.currency===currency));setLoans(l);setGoals(g);setDraft(null);setConfirm(false);setEvents(null);setReversal(null);
+    setAccounts(a.filter(x=>x.type!=='CREDIT_CARD'&&x.currency===currency));setLoans(l);setGoals(g);setDraft(null);setConfirm(false);setEvents(null);setReversal(null);setOpeningCancel(null);
   }
   useEffect(()=>{run(load);},[]);
   const action=(label,go,disabled=false)=><Button label={label} style={s.link} disabled={busy||disabled} onPress={go}><Text style={s.linkText}>{label}</Text></Button>;
   function open(kind,item=null){
-    setConfirm(false);setEvents(null);setReversal(null);
+    setConfirm(false);setEvents(null);setReversal(null);setOpeningCancel(null);
     setDraft({kind,id:item?.id,requestId:randomUUID(),accountId:item?.accountId||item?.openingAccountId||accounts[0]?.id,
       direction:'LENT',party:'',name:item?.name||'',amount:kind==='goal'?item?.exactTarget||'':'',loan:item});
   }
@@ -69,11 +70,11 @@ export default function LoanGoalManager({token,currency,hidden,run,busy,close}){
       <Text style={s.section}>Loans</Text>
       {action('Record lending or borrowing',()=>open('open'),!accounts.length)}
       {loans?.length===0&&<Text style={s.muted}>No loan records yet.</Text>}
-      {loans?.map(l=><View key={l.id} style={s.item}><Text style={s.title}>{l.party} · {l.direction==='LENT'?'Lent':'Borrowed'}</Text>
+      {loans?.map(l=><View key={l.id} style={s.item}><Text style={s.title}>{l.party} · {l.direction==='LENT'?'Lent':'Borrowed'}{l.cancelled?' · Cancelled opening':''}</Text>
         <Text style={s.muted}>Principal {money(l.exactPrincipal)} · Outstanding {money(l.exactOutstanding)}</Text>
-        {action('View entries',()=>run(async()=>setEvents({id:l.id,rows:await request('loans/'+l.id+'/events',token)})))}
-        {l.exactOutstanding!=='0.00'&&action('Record principal repayment',()=>open('repay',l))}
-        {action(l.direction==='LENT'?'Record interest received':'Record interest paid',()=>open('interest',l))}</View>)}
+        {action('View entries',()=>run(async()=>{setOpeningCancel(null);setEvents({id:l.id,loan:l,rows:await request('loans/'+l.id+'/events',token)});} ))}
+        {!l.cancelled&&l.exactOutstanding!=='0.00'&&action('Record principal repayment',()=>open('repay',l))}
+        {!l.cancelled&&action(l.direction==='LENT'?'Record interest received':'Record interest paid',()=>open('interest',l))}</View>)}
       {events&&<View style={s.item}><Text style={s.title}>Loan #{events.id} entries</Text>
         {events.rows.map(e=><View key={e.id} style={s.item}>
           <Text style={s.muted}>{e.kind} · {money(e.exactAmount)} · account #{e.accountId}
@@ -81,6 +82,18 @@ export default function LoanGoalManager({token,currency,hidden,run,busy,close}){
           {reversibleLoanEvents(events.rows).some(candidate=>candidate.id===e.id) && !reversal &&
             action('Review reversal of entry #'+e.id,()=>setReversal({event:e,requestId:randomUUID(),confirmed:false}))}
         </View>)}
+        {!events.loan.cancelled && cancellableOpening(events.rows) && hidden &&
+          <Text style={s.muted}>Show balances in Profile before reviewing an opening correction.</Text>}
+        {!events.loan.cancelled && cancellableOpening(events.rows) && !openingCancel && !hidden &&
+          action('Review cancellation of opening entry',()=>setOpeningCancel({requestId:randomUUID(),confirmed:false}))}
+        {openingCancel&&<View style={s.item}>
+          <Text style={s.title}>Cancel opening for {events.loan.party}</Text>
+          <Text style={s.muted}>{events.loan.direction==='LENT'?'Return':'Remove'} {money(events.loan.exactPrincipal)} {events.loan.direction==='LENT'?'to':'from'} {accounts.find(a=>a.id===events.loan.openingAccountId)?.name||'account #'+events.loan.openingAccountId} now. Outstanding principal becomes zero. This is allowed only before any repayment or interest entry exists. The opening and correction remain in history. No bank payment is made.</Text>
+          {action(openingCancel.confirmed?'Confirm opening cancellation':'I reviewed the account movement',()=>openingCancel.confirmed?
+            run(async()=>{await request('loans/'+events.id+'/cancel-opening',token,
+              {requestId:openingCancel.requestId},'POST');await load();}):setOpeningCancel({...openingCancel,confirmed:true}),hidden)}
+          {action('Keep loan',()=>setOpeningCancel(null))}
+        </View>}
         {reversal&&<View style={s.item}>
           <Text style={s.title}>Reverse {reversal.event.kind.toLowerCase()} entry #{reversal.event.id}</Text>
           <Text style={s.muted}>{money(reversal.event.exactAmount)} · {accounts.find(a=>a.id===reversal.event.accountId)?.name||'Account #'+reversal.event.accountId}. This records an opposite cash movement now, even for an older entry. Repayment reversal restores principal owed; interest reversal leaves principal unchanged. The original entry stays in history. No bank payment is made.</Text>

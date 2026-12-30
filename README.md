@@ -18,6 +18,8 @@
 [Loan history corrections](learning/23-loan-history-corrections.md) explains reviewed reversals of earlier repayment and interest entries.
 [Reviewed foreign refunds](learning/24-foreign-refunds.md) explains native account credits and original purchase reporting values.
 
+[Correct a mistaken loan opening](learning/26-loan-opening-correction.md) explains the reviewed cancellation when no later loan entries exist.
+
 [Personal cost and statement comparison walkthrough](learning/16-personal-cost-and-csv.md) explains purchase-month share reporting, CSV paste review and ledger export.
 
 [Budget rollover and forecast walkthrough](learning/15-budget-rollover.md) covers custom dates, planned expenses and historical refunds.
@@ -120,7 +122,7 @@ The connected ledger records transfers between fictional accounts. It cannot sen
 
 ## Develop and test
 
-For the current Lesson 11 preview, start **Start Lesson 11.command** with a fictional lesson database, then run `cd mobile && node tests/lesson11-smoke.cjs` in another Terminal. This repeatable local check confirms email sign-in, onboarding, an older loan correction, explicit mapped-statement posting, foreign refunds, replay protection, balances and logout; it does not test a physical phone or bank connection. [Local handoff](learning/local-handoff.md) has the exact preview steps.
+For the current Lesson 11 preview, start **Start Lesson 11.command** with a fictional lesson database, then run `cd mobile && node tests/lesson11-smoke.cjs` in another Terminal. This repeatable local check confirms email sign-in, onboarding, an older loan correction, mistaken opening cancellation, explicit mapped-statement posting, foreign refunds, replay protection, balances and logout; it does not test a physical phone or bank connection. [Local handoff](learning/local-handoff.md) has the exact preview steps.
 
 The transaction smoke test below is specific to Lesson 2. Use the Auth smoke test at the top of this page for Lesson 3.
 

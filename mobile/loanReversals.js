@@ -4,4 +4,8 @@ function reversibleLoanEvents(rows){
   return rows.filter(event=>['REPAY','INTEREST'].includes(event.kind) && !reversed.has(event.id));
 }
 
-module.exports={reversibleLoanEvents};
+function cancellableOpening(rows){
+  return rows.length===1 && rows[0].kind==='OPEN'?rows[0]:null;
+}
+
+module.exports={reversibleLoanEvents,cancellableOpening};

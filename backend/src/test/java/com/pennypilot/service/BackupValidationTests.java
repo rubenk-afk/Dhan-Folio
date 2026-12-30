@@ -186,6 +186,30 @@ class BackupValidationTests {
         var legacy=copy(valid);legacy.put("version",5);
         assertThrows(ResponseStatusException.class,()->restorable(legacy));
     }
+    @Test void cancelledOpeningBackupRequiresSoleOpeningAndExactOppositeMovement(){
+        var data=core();data.put("version",11);
+        for(var row:rows(data,"transactions"))for(String field:List.of("native_amount","native_currency","ledger_per_native","conversion_date"))row.put(field,null);
+        rows(data,"refunds").getFirst().put("native_amount",null);
+        rows(data,"loans").add(new LinkedHashMap<>(Map.of("id",60,"opening_account_id",1,
+                "direction","LENT","party","Fictional loan","principal","10.00","outstanding","0.00",
+                "currency","INR","created_at","2026-12-29T01:00:00Z")));
+        rows(data,"loanEvents").add(new LinkedHashMap<>(Map.of("id",61,"loan_id",60,"account_id",1,
+                "kind","OPEN","amount","10.00","account_delta","-10.00","balance_after","80.00",
+                "created_at","2026-12-29T01:00:00Z")));
+        rows(data,"loanEvents").getFirst().put("reverses_event_id",null);
+        rows(data,"loanEvents").add(new LinkedHashMap<>(Map.of("id",62,"loan_id",60,"account_id",1,
+                "kind","REVERSAL","amount","10.00","account_delta","10.00","balance_after","90.00",
+                "reverses_event_id",61,"created_at","2026-12-29T02:00:00Z")));
+        assertDoesNotThrow(()->restorable(data));
+        var legacy=copy(data);legacy.put("version",10);
+        assertThrows(ResponseStatusException.class,()->restorable(legacy));
+        var wrong=copy(data);rows(wrong,"loanEvents").get(1).put("account_delta","9.00");
+        assertThrows(ResponseStatusException.class,()->restorable(wrong));
+        var later=copy(data);rows(later,"loanEvents").add(new LinkedHashMap<>(Map.of("id",63,"loan_id",60,"account_id",1,
+                "kind","INTEREST","amount","1.00","account_delta","1.00","balance_after","91.00",
+                "created_at","2026-12-29T03:00:00Z")));
+        assertThrows(ResponseStatusException.class,()->restorable(later));
+    }
     @Test void olderLoanRepaymentReversalRestoresWithoutDroppingLaterInterest(){
         var valid=linked();valid.put("version",6);
         rows(valid,"loanEvents").forEach(row->row.put("reverses_event_id",null));

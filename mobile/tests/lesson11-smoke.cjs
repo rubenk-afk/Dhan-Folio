@@ -82,6 +82,21 @@ async function main() {
   assert.equal((await request('loans')).find(loan => loan.id === loanId).exactOutstanding, '100.00');
   assert.equal((await request('accounts')).find(account => account.id === bank.id).exactBalance, '905.00');
 
+  const beforeCorrection=(await request('accounts')).find(account=>account.id===bank.id).exactBalance;
+  const openingLoan=(await request('loans','POST',{
+    requestId:randomUUID(),accountId:bank.id,direction:'LENT',party:'Fictional mistaken opening',amount:'10.00',
+  })).id;
+  const cancelPath='loans/'+openingLoan+'/cancel-opening';
+  const cancel={requestId:randomUUID()};
+  await request(cancelPath,'POST',cancel);
+  await request(cancelPath,'POST',cancel);
+  await request(cancelPath,'POST',{requestId:randomUUID()},409);
+  assert.equal((await request('loans')).find(loan=>loan.id===openingLoan).cancelled,true);
+  assert.equal((await request('accounts')).find(account=>account.id===bank.id).exactBalance,beforeCorrection);
+  await request('loans/'+openingLoan+'/interest','POST',{
+    requestId:randomUUID(),accountId:bank.id,amount:'1.00',
+  },409);
+
   const date = new Date().toISOString().slice(0, 10);
   const csv = 'Details,Money in,Booked,Money out\nFictional tea,,' + date + ',12.50';
   const mapped = statement.toReviewRows(csv, {date: 2, description: 0, debit: 3, credit: 1});
@@ -146,7 +161,7 @@ async function main() {
   assert.equal((await request('accounts')).find(account => account.id === bank.id).exactBalance, beforeAllocation);
   await request('auth/logout', 'POST', {}, 204);
   await request('accounts', 'GET', undefined, 401);
-  console.log('Lesson 11 local fixture passed: email, onboarding, loan reversal, statement, foreign refunds and split cash allocation.');
+  console.log('Lesson 11 local fixture passed: email, onboarding, loan reversal and opening correction, statement, foreign refunds and split cash allocation.');
 }
 
 main().catch(error => { console.error(error.message); process.exitCode = 1; });

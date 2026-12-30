@@ -9,3 +9,5 @@ Loan events form an immutable history. Correcting a repayment or an actual inter
 5. Check the new linked reversal, current account balance and remaining principal. The correction affects the current cash-report period; the original entry stays visible in its original period.
 
 The backend locks the loan, checks ownership and account balance, and uses a stable request ID so retrying the same confirmation cannot move cash twice. A second reversal of the same entry is rejected. Reversal can also be rejected if the account is archived or has insufficient funds. Backup validation permits one matching linked reversal of an earlier entry and rejects duplicate or invalid links. The isolated tests use only fictional accounts; the OnePlus flow is still unverified.
+
+If the **opening** itself was mistaken and it has no later loan activity, use the separate [opening correction walkthrough](26-loan-opening-correction.md).

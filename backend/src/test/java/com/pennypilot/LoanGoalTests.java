@@ -58,6 +58,37 @@ class LoanGoalTests extends MySqlIntegrationTest {
         var report=analytics.report(user,month.getYear(),month.getMonthValue());
         assertEquals("0.00",report.income());assertEquals("0.00",report.grossSpending());
     }
+    @Test void openingCancellationIsReviewedIdempotentAndKeepsHistory() {
+        long loan=service.open(user,new LoanGoalService.OpenLoan(UUID.randomUUID(),bank,"LENT","Fictional friend",new BigDecimal("40")));
+        long opening=service.events(user,loan).getFirst().id();amount("960",balance(bank));
+        status(404,()->service.cancelOpening(other,loan,new LoanGoalService.ReverseLoanEvent(UUID.randomUUID())));
+        UUID key=UUID.randomUUID();var request=new LoanGoalService.ReverseLoanEvent(key);
+        service.cancelOpening(user,loan,request);service.cancelOpening(user,loan,request);
+        amount("1000",balance(bank));
+        assertTrue(service.loans(user).getFirst().cancelled());
+        amount("0",service.loans(user).getFirst().outstanding());
+        var history=service.events(user,loan);assertEquals(2,history.size());
+        assertEquals("REVERSAL",history.getLast().kind());assertEquals(opening,history.getLast().reversesEventId());
+        status(409,()->service.cancelOpening(user,loan,new LoanGoalService.ReverseLoanEvent(UUID.randomUUID())));
+        status(409,()->service.repay(user,loan,new LoanGoalService.RepayLoan(UUID.randomUUID(),bank,new BigDecimal("1"))));
+        status(409,()->service.interest(user,loan,new LoanGoalService.RepayLoan(UUID.randomUUID(),bank,new BigDecimal("1"))));
+        var month=YearMonth.now(ZoneId.of("Asia/Kolkata"));
+        var report=analytics.report(user,month.getYear(),month.getMonthValue());
+        assertEquals("0.00",report.income());assertEquals("0.00",report.grossSpending());
+    }
+    @Test void openingCancellationRejectsLaterEventsAndInsufficientCash() {
+        long lent=service.open(user,new LoanGoalService.OpenLoan(UUID.randomUUID(),bank,"LENT","Friend",new BigDecimal("100")));
+        service.interest(user,lent,new LoanGoalService.RepayLoan(UUID.randomUUID(),bank,new BigDecimal("5")));
+        status(409,()->service.cancelOpening(user,lent,new LoanGoalService.ReverseLoanEvent(UUID.randomUUID())));
+        long borrowed=service.open(user,new LoanGoalService.OpenLoan(UUID.randomUUID(),savings,"BORROWED","Lender",new BigDecimal("80")));
+        transactions.createTransaction(user,expense(savings,"150"));
+        amount("30",balance(savings));
+        status(409,()->service.cancelOpening(user,borrowed,new LoanGoalService.ReverseLoanEvent(UUID.randomUUID())));
+        amount("30",balance(savings));assertEquals(1,service.events(user,borrowed).size());
+        transactions.createTransaction(user,income(savings,"50"));
+        service.cancelOpening(user,borrowed,new LoanGoalService.ReverseLoanEvent(UUID.randomUUID()));
+        amount("0",balance(savings));assertTrue(service.loans(user).stream().filter(l->l.id()==borrowed).findFirst().orElseThrow().cancelled());
+    }
     @Test void borrowingRequiresBalanceForRepaymentAndRejectsOtherUsersAccount() {
         status(404,()->service.open(user,new LoanGoalService.OpenLoan(UUID.randomUUID(),foreign,"BORROWED","Lender",new BigDecimal("10"))));
         long id=service.open(user,new LoanGoalService.OpenLoan(UUID.randomUUID(),bank,"BORROWED","Lender",new BigDecimal("200")));

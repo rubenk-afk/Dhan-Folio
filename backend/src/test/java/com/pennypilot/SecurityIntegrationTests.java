@@ -169,7 +169,7 @@ class SecurityIntegrationTests extends MySqlIntegrationTest {
         var exported=call("GET","/api/privacy/export",bearer(token),null);
         assertEquals(200,exported.statusCode());assertTrue(exported.headers().firstValue("Content-Disposition").orElse("").contains("attachment"));
         assertEquals("no-store",exported.headers().firstValue("Cache-Control").orElse(""));
-        var data=body(exported);assertEquals(10,data.get("version").asInt());
+        var data=body(exported);assertEquals(11,data.get("version").asInt());
         assertEquals(owner.getEmail(),data.get("profile").get("email").asText());
         assertEquals(1,data.get("accounts").size());assertEquals(1,data.get("transactions").size());
         assertEquals(1,data.get("refunds").size());assertEquals(1,data.get("budgets").size());
@@ -388,6 +388,39 @@ class SecurityIntegrationTests extends MySqlIntegrationTest {
                 json.writeValueAsString(input))).get("status").asText());
         assertFalse(body(call("POST","/api/privacy/backup/preview",bearer(token),previewInput))
                 .get("restoreAvailable").asBoolean());
+    }
+    @Test void encryptedCancelledOpeningRestoresWithoutReopeningDebtOrMovingCash() throws Exception {
+        String passphrase="fictional cancelled loan backup";
+        jdbc.sql("UPDATE accounts SET opening_balance=100 WHERE id=:account").param("account",account).update();
+        var opened=call("POST","/api/loans",bearer(token),json.writeValueAsString(Map.of(
+                "requestId",UUID.randomUUID().toString(),"accountId",account,"direction","LENT",
+                "party","Fictional friend","amount","10.00")));
+        assertEquals(200,opened.statusCode(),opened.body());long loan=body(opened).get("id").asLong();
+        var cancelled=call("POST","/api/loans/"+loan+"/cancel-opening",bearer(token),
+                json.writeValueAsString(Map.of("requestId",UUID.randomUUID().toString())));
+        assertEquals(200,cancelled.statusCode(),cancelled.body());
+        assertEquals(0,new java.math.BigDecimal("100.00").compareTo(jdbc.sql("SELECT balance FROM accounts WHERE id=:account")
+                .param("account",account).query(java.math.BigDecimal.class).single()));
+        assertEquals(200,call("POST","/api/security/reauth",bearer(token),"{\"password\":\"Test-only-Password1!\"}").statusCode());
+        JsonNode backup=body(call("POST","/api/privacy/backup",bearer(token),json.writeValueAsString(Map.of("passphrase",passphrase))));
+        String input=json.writeValueAsString(Map.of("passphrase",passphrase,"backup",backup));
+        jdbc.sql("DELETE FROM loan_events WHERE user_id=:user").param("user",owner.getId()).update();
+        jdbc.sql("DELETE FROM loans WHERE user_id=:user").param("user",owner.getId()).update();
+        jdbc.sql("DELETE FROM accounts WHERE user_id=:user").param("user",owner.getId()).update();
+        JsonNode preview=body(call("POST","/api/privacy/backup/preview",bearer(token),input));
+        assertTrue(preview.get("restoreAvailable").asBoolean(),preview.toString());
+        var restore=call("POST","/api/privacy/backup/restore",bearer(token),json.writeValueAsString(Map.of(
+                "passphrase",passphrase,"backup",backup,"restoreToken",preview.get("restoreToken").asText(),
+                "confirmation","RESTORE MY EMPTY LEDGER")));
+        assertEquals(200,restore.statusCode(),restore.body());
+        long restoredLoan=jdbc.sql("SELECT id FROM loans WHERE user_id=:user").param("user",owner.getId()).query(Long.class).single();
+        assertEquals(0,new java.math.BigDecimal("0.00").compareTo(jdbc.sql("SELECT outstanding FROM loans WHERE id=:loan")
+                .param("loan",restoredLoan).query(java.math.BigDecimal.class).single()));
+        assertEquals(1,jdbc.sql("SELECT COUNT(*) FROM loan_events r JOIN loan_events o ON o.id=r.reverses_event_id " +
+                "WHERE r.loan_id=:loan AND r.kind='REVERSAL' AND o.kind='OPEN'")
+                .param("loan",restoredLoan).query(Integer.class).single());
+        assertEquals(0,new java.math.BigDecimal("100.00").compareTo(jdbc.sql("SELECT balance FROM accounts WHERE user_id=:user")
+                .param("user",owner.getId()).query(java.math.BigDecimal.class).single()));
     }
     @Test void encryptedSharedHistoryRestoresOwnedLinksAndGroupBalances() throws Exception {
         long user=owner.getId();String passphrase="fictional shared backup 123";
