@@ -29,3 +29,27 @@ test('backup picker rejects oversized, unknown, wrong-type and corrupt files',as
   await assert.rejects(choose({file:{size:content.length,text:async()=>'{"format":"other"}'}}),/Dhan Folio encrypted backup/);
   await assert.rejects(choose({file:{size:content.length,text:async()=>content+'\u0000'}}),/UTF-8 JSON/);
 });
+
+test('cancellation and multiple selections never open a native file',async()=>{
+  let opens=0;
+  class NativeFile { constructor(){opens++;} }
+  assert.equal(await readPickedBackup({canceled:true,assets:[asset()]},{NativeFile}),null);
+  await assert.rejects(readPickedBackup({canceled:false,assets:[asset(),asset()]},{NativeFile}),/Choose one JSON/);
+  assert.equal(opens,0);
+});
+
+test('actual native size overrides a smaller picker estimate before reading',async()=>{
+  let reads=0;
+  class NativeFile {
+    size=MAX_BACKUP_BYTES+1;
+    async text(){reads++;return content;}
+  }
+  await assert.rejects(readPickedBackup({canceled:false,assets:[asset({size:1})]},{NativeFile}),/40 MB/);
+  assert.equal(reads,0);
+});
+
+test('file review rejects plain exports and accepts uppercase JSON filenames',async()=>{
+  await assert.rejects(choose({file:{size:2,text:async()=>'{}'}}),/encrypted backup/);
+  const selected=await choose({name:'BACKUP.JSON',mimeType:'application/octet-stream'});
+  assert.equal(selected.text,content);
+});
