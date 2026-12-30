@@ -38,10 +38,16 @@ public class RecurringService {
                         @Positive Long sourceAccountId, @Positive Long destinationAccountId, @Positive Long categoryId,
                         @NotNull LocalDate firstDate, @NotNull @Pattern(regexp="DAILY|WEEKLY|MONTHLY|YEARLY") String frequency,
                         @Min(0) @Max(7) int reminderDays, boolean autoPost) {}
+    public record EditInput(@NotNull @Min(0) Integer expectedRevision,@NotBlank @Size(max=100) String title,
+                            @NotNull TransactionType type,
+                            @NotNull @DecimalMin("0.01") @Digits(integer=17,fraction=2) BigDecimal amount,
+                            @Positive Long sourceAccountId,@Positive Long destinationAccountId,@Positive Long categoryId,
+                            @NotNull LocalDate firstDate,@NotNull @Pattern(regexp="DAILY|WEEKLY|MONTHLY|YEARLY") String frequency,
+                            @Min(0) @Max(7) int reminderDays,boolean autoPost) {}
     public record Plan(long id, String title, String type, String amount, Long sourceAccountId,
                        Long destinationAccountId, Long categoryId, LocalDate firstDate, LocalDate nextDate,
                        String frequency, int reminderDays, boolean autoPost, boolean paused, String lastError,
-                       boolean reminderDue, boolean due) {}
+                       boolean reminderDue, boolean due,int revision,boolean editable) {}
     public record Occurrence(LocalDate date, String action, Long transactionId) {}
 
     private void lock(long user) {
@@ -57,14 +63,17 @@ public class RecurringService {
                 r.getObject("source_id",Long.class),r.getObject("destination_id",Long.class),r.getObject("category_id",Long.class),
                 r.getDate("first_date").toLocalDate(),next,r.getString("frequency"),r.getInt("reminder_days"),
                 r.getBoolean("auto_post"),paused,r.getString("last_error"),
-                !paused && !next.minusDays(r.getInt("reminder_days")).isAfter(today),!paused && !next.isAfter(today));
+                !paused && !next.minusDays(r.getInt("reminder_days")).isAfter(today),!paused && !next.isAfter(today),
+                r.getInt("revision"),paused && !r.getBoolean("has_history"));
     }
     public List<Plan> list(long user) {
-        return jdbc.sql("SELECT * FROM recurring_plans WHERE user_id=:user ORDER BY next_date,id")
+        return jdbc.sql("SELECT p.*,EXISTS(SELECT 1 FROM recurring_occurrences o WHERE o.plan_id=p.id) AS has_history " +
+                        "FROM recurring_plans p WHERE p.user_id=:user ORDER BY p.next_date,p.id")
                 .param("user",user).query(this::map).list();
     }
     private Plan get(long user,long id) {
-        return jdbc.sql("SELECT * FROM recurring_plans WHERE user_id=:user AND id=:id")
+        return jdbc.sql("SELECT p.*,EXISTS(SELECT 1 FROM recurring_occurrences o WHERE o.plan_id=p.id) AS has_history " +
+                        "FROM recurring_plans p WHERE p.user_id=:user AND p.id=:id")
                 .param("user",user).param("id",id).query(this::map).optional()
                 .orElseThrow(()->new ResponseStatusException(HttpStatus.NOT_FOUND));
     }
@@ -82,23 +91,7 @@ public class RecurringService {
             if(!existing.get().getValue().equals(fingerprint)) throw conflict("This request already has saved details.");
             return get(user,existing.get().getKey());
         }
-        if(input.type()==TransactionType.INCOME) {
-            if(input.sourceAccountId()!=null || input.destinationAccountId()==null) throw bad("Choose an income destination.");
-        } else if(input.type()==TransactionType.EXPENSE) {
-            if(input.sourceAccountId()==null || input.destinationAccountId()!=null) throw bad("Choose an expense account.");
-        } else if(input.sourceAccountId()==null || input.destinationAccountId()==null ||
-                input.sourceAccountId().equals(input.destinationAccountId())) throw bad("Choose two distinct transfer accounts.");
-        for(Long id:Arrays.asList(input.sourceAccountId(),input.destinationAccountId())) {
-            if(id==null) continue;
-            var account=accounts.findByIdAndUser_Id(id,user).orElseThrow(()->new ResponseStatusException(HttpStatus.NOT_FOUND));
-            if(account.isArchived()) throw conflict("Choose an active account.");
-        }
-        if(input.categoryId()!=null) {
-            var category=categories.findByIdAndUser_Id(input.categoryId(),user)
-                    .orElseThrow(()->new ResponseStatusException(HttpStatus.NOT_FOUND));
-            if(category.isArchived() || category.getType()!=input.type() || input.type()==TransactionType.TRANSFER)
-                throw bad("Choose an active category matching this transaction.");
-        }
+        validateLinks(user,input.type(),input.sourceAccountId(),input.destinationAccountId(),input.categoryId());
         jdbc.sql("""
             INSERT INTO recurring_plans(user_id,client_id,fingerprint,title,type,amount,source_id,destination_id,
               category_id,first_date,next_date,frequency,reminder_days,auto_post)
@@ -110,6 +103,50 @@ public class RecurringService {
                 .param("days",input.reminderDays()).param("auto",input.autoPost()).update();
         long id=jdbc.sql("SELECT id FROM recurring_plans WHERE user_id=:user AND client_id=:client")
                 .param("user",user).param("client",input.clientRequestId().toString()).query(Long.class).single();
+        return get(user,id);
+    }
+    private void validateLinks(long user,TransactionType type,Long source,Long destination,Long categoryId) {
+        if(type==TransactionType.INCOME) {
+            if(source!=null || destination==null) throw bad("Choose an income destination.");
+        } else if(type==TransactionType.EXPENSE) {
+            if(source==null || destination!=null) throw bad("Choose an expense account.");
+        } else if(source==null || destination==null || source.equals(destination)) throw bad("Choose two distinct transfer accounts.");
+        String currency=entities.find(User.class,user).getLedgerCurrency();
+        for(Long id:Arrays.asList(source,destination)) {
+            if(id==null) continue;
+            var account=accounts.findByIdAndUser_Id(id,user).orElseThrow(()->new ResponseStatusException(HttpStatus.NOT_FOUND));
+            if(account.isArchived() || account.getType()==AccountType.CREDIT_CARD || !currency.equals(account.getCurrency()))
+                throw conflict("Choose an active account in your ledger currency.");
+        }
+        if(categoryId!=null) {
+            var category=categories.findByIdAndUser_Id(categoryId,user)
+                    .orElseThrow(()->new ResponseStatusException(HttpStatus.NOT_FOUND));
+            if(category.isArchived() || category.getType()!=type || type==TransactionType.TRANSFER)
+                throw bad("Choose an active category matching this transaction.");
+        }
+    }
+    @Transactional
+    public Plan edit(long user,long id,EditInput input) {
+        lock(user);
+        Plan old=get(user,id);
+        if(!old.paused() || !old.editable())throw conflict("Pause a plan before editing; plans with recorded or skipped occurrences cannot be changed.");
+        if(input.expectedRevision()==null || old.revision()!=input.expectedRevision())
+            throw conflict("Plan changed; refresh before editing.");
+        if(input.firstDate().isBefore(LocalDate.now(ZONE)) || input.firstDate().getYear()>2100)
+            throw bad("Choose today or a future first due date no later than 2100.");
+        validateLinks(user,input.type(),input.sourceAccountId(),input.destinationAccountId(),input.categoryId());
+        int changed=jdbc.sql("""
+                UPDATE recurring_plans SET title=:title,type=:type,amount=:amount,source_id=:source,
+                    destination_id=:destination,category_id=:category,first_date=:first,next_date=:first,
+                    frequency=:frequency,reminder_days=:days,auto_post=:auto,last_error=NULL,revision=revision+1
+                WHERE user_id=:user AND id=:id AND revision=:revision AND paused=TRUE
+                """).param("title",input.title().strip()).param("type",input.type().name())
+                .param("amount",input.amount()).param("source",input.sourceAccountId())
+                .param("destination",input.destinationAccountId()).param("category",input.categoryId())
+                .param("first",input.firstDate()).param("frequency",input.frequency())
+                .param("days",input.reminderDays()).param("auto",input.autoPost())
+                .param("user",user).param("id",id).param("revision",input.expectedRevision()).update();
+        if(changed!=1)throw conflict("Plan changed; refresh before editing.");
         return get(user,id);
     }
     @Transactional

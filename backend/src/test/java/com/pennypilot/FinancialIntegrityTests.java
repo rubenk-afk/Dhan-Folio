@@ -763,10 +763,11 @@ class FinancialIntegrityTests extends MySqlIntegrationTest {
         }
         var historic=budgets.getMonthlyBudgets(user,old.getYear(),old.getMonthValue()).getFirst();
         assertEquals("2.00",historic.getExactSpent());assertEquals("2.00",historic.getExactProjected());
-        Long current=budget(category,month,"300",RolloverMode.NONE,null,null);
+        var future=month.plusMonths(1);
+        Long current=budget(category,future,"300",RolloverMode.NONE,null,null);
         var update=new UpdateBudgetRequest();update.setLimitAmount(new BigDecimal("300"));
         update.setPlannedAmount(new BigDecimal("100"));budgets.updateBudget(user,current,update);
-        var forecast=budgets.getMonthlyBudgets(user,month.getYear(),month.getMonthValue()).getFirst();
+        var forecast=budgets.getMonthlyBudgets(user,future.getYear(),future.getMonthValue()).getFirst();
         assertEquals("100.00",forecast.getExactPlanned());assertEquals("100.00",forecast.getExactProjected());
         assertTrue(new BigDecimal(forecast.getExactDailyAllowance()).signum()>=0);
     }

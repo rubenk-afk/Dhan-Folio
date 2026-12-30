@@ -61,6 +61,21 @@ async function main() {
   const bank = (await request('accounts')).find(account => account.name === 'Fictional bank');
   assert.ok(bank, 'Onboarding bank account was missing');
 
+  const recurring=(await request('recurring','POST',{
+    clientRequestId:randomUUID(),title:'Fictional draft bill',type:'EXPENSE',amount:'5.00',
+    sourceAccountId:bank.id,destinationAccountId:null,categoryId:null,
+    firstDate:'2099-01-01',frequency:'MONTHLY',reminderDays:0,autoPost:false,
+  }));
+  await request('recurring/'+recurring.id,'PATCH',{paused:true});
+  const correction={expectedRevision:0,title:'Corrected fictional bill',type:'EXPENSE',amount:'7.50',
+    sourceAccountId:bank.id,destinationAccountId:null,categoryId:null,
+    firstDate:'2099-01-02',frequency:'WEEKLY',reminderDays:3,autoPost:false};
+  const edited=await request('recurring/'+recurring.id,'PUT',correction);
+  assert.equal(edited.revision,1);assert.equal(edited.nextDate,'2099-01-02');
+  assert.equal(edited.paused,true);assert.equal(edited.editable,true);
+  await request('recurring/'+recurring.id,'PUT',correction,409);
+  assert.equal((await request('accounts')).find(account=>account.id===bank.id).exactBalance,'1000.00');
+
   const loanId = (await request('loans', 'POST', {
     requestId: randomUUID(), accountId: bank.id, direction: 'LENT',
     party: 'Fictional friend', amount: '100.00',
@@ -176,7 +191,7 @@ async function main() {
   assert.equal(backupPreview.restoreAvailable,false,'Nonempty fictional account must not be overwritten');
   await request('auth/logout', 'POST', {}, 204);
   await request('accounts', 'GET', undefined, 401);
-  console.log('Lesson 11 local fixture passed: email, onboarding, loan corrections, direction-marked statement, refunds, group allocation and encrypted backup preview.');
+  console.log('Lesson 11 local fixture passed: email, onboarding, recurring correction, loan corrections, direction-marked statement, refunds, group allocation and encrypted backup preview.');
 }
 
 main().catch(error => { console.error(error.message); process.exitCode = 1; });

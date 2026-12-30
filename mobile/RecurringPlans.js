@@ -19,7 +19,7 @@ export default function RecurringPlans({token,currency,hidden,run,busy,close,own
   const [history,setHistory]=useState(null),[notice,setNotice]=useState('');
   const call=(path,data,method)=>request(path,token,data,method);
   const action=(label,go)=><Button label={label} style={s.link} disabled={busy} onPress={go}><Text style={s.linkText}>{label}</Text></Button>;
-  const edit=patch=>setDraft({...draft,...patch});
+  const edit=patch=>setDraft({...draft,...patch,reviewed:false});
   async function load() {
     const list=await call('recurring');setPlans(list);onUpdate(list);
     await reminders.refresh(owner,list);
@@ -27,15 +27,32 @@ export default function RecurringPlans({token,currency,hidden,run,busy,close,own
   useEffect(()=>{run(load);},[]);
   async function begin() {
     const [a,c]=await Promise.all([call('accounts'),call('categories')]);
-    setAccounts(a);setCategories(c);setHistory(null);
-    setDraft({clientRequestId:randomUUID(),title:'',amount:'',type:'EXPENSE',sourceAccountId:a[0]?.id,
+    const usable=a.filter(account=>!account.archived&&account.type!=='CREDIT_CARD'&&account.currency===currency);
+    setAccounts(usable);setCategories(c.filter(category=>!category.archived));setHistory(null);
+    setDraft({clientRequestId:randomUUID(),title:'',amount:'',type:'EXPENSE',sourceAccountId:usable[0]?.id,
       destinationAccountId:null,categoryId:null,firstDate:today(),frequency:'MONTHLY',reminderDays:0,autoPost:false});
+  }
+  async function beginEdit(plan) {
+    const [a,c]=await Promise.all([call('accounts'),call('categories')]);
+    setAccounts(a.filter(account=>!account.archived&&account.type!=='CREDIT_CARD'&&account.currency===currency));
+    setCategories(c.filter(category=>!category.archived));setHistory(null);
+    setDraft({id:plan.id,expectedRevision:plan.revision,title:plan.title,amount:plan.amount,type:plan.type,
+      sourceAccountId:plan.sourceAccountId,destinationAccountId:plan.destinationAccountId,
+      categoryId:plan.categoryId,firstDate:plan.firstDate,frequency:plan.frequency,
+      reminderDays:plan.reminderDays,autoPost:plan.autoPost,reviewed:false});
   }
   async function save() {
     const amount=decimal(draft.amount);
     if(!draft.title.trim() || !amount || !/^\d{4}-\d{2}-\d{2}$/.test(draft.firstDate))
       throw Error('Enter a name, positive amount and date as YYYY-MM-DD.');
-    await call('recurring',{...draft,title:draft.title.trim(),amount});
+    if(draft.id){
+      if(!draft.reviewed)throw Error('Review the changed plan before saving.');
+      await call('recurring/'+draft.id,{expectedRevision:draft.expectedRevision,title:draft.title.trim(),
+        type:draft.type,amount,sourceAccountId:draft.sourceAccountId,
+        destinationAccountId:draft.destinationAccountId,categoryId:draft.categoryId,
+        firstDate:draft.firstDate,frequency:draft.frequency,reminderDays:draft.reminderDays,
+        autoPost:draft.autoPost},'PUT');
+    }else await call('recurring',{...draft,title:draft.title.trim(),amount});
     setDraft(null);await load();
   }
   function field(label,value,change,numeric=false) {
@@ -70,7 +87,20 @@ export default function RecurringPlans({token,currency,hidden,run,busy,close,own
       <View style={row}><Text style={[s.field,{flex:1}]}>Automatically record due entries</Text>
         <Switch accessibilityLabel="Automatically record due entries" value={draft.autoPost} onValueChange={autoPost=>edit({autoPost})}/></View>
       <Text style={s.muted}>With automatic recording enabled, the server adds the entry to your ledger when due. Review mode waits for you to record or skip it.</Text>
-      {action('Save recurring plan',()=>run(save))}{action('Cancel',()=>setDraft(null))}
+      {draft.id?<>
+        <Text style={s.warning}>This edits future occurrences only. The plan stays paused until you resume it. Recorded history cannot be changed here.</Text>
+        {action('Review plan changes',()=>run(async()=>{
+          if(!draft.title.trim() || !decimal(draft.amount) || !/^\d{4}-\d{2}-\d{2}$/.test(draft.firstDate))
+            throw Error('Enter a name, positive amount and date as YYYY-MM-DD.');
+          setDraft(previous=>({...previous,reviewed:true}));
+        }))}
+        {draft.reviewed&&<View style={s.item}>
+          <Text style={s.title}>Confirm changed plan · {draft.title}</Text>
+          <Text style={s.muted}>{currency} {draft.amount} · {draft.type} · {draft.frequency} from {draft.firstDate}</Text>
+          <Text style={s.muted}>From {accounts.find(a=>a.id===draft.sourceAccountId)?.name||'none'} · To {accounts.find(a=>a.id===draft.destinationAccountId)?.name||'none'} · {draft.autoPost?'automatic recording':'manual review'}</Text>
+          {action('Confirm plan changes',()=>run(save))}
+        </View>}
+      </>:action('Save recurring plan',()=>run(save))}{action('Cancel',()=>setDraft(null))}
     </> : <>
       {action('New recurring transaction',()=>run(begin))}
       {action('Refresh plans',()=>run(load))}
@@ -91,6 +121,8 @@ export default function RecurringPlans({token,currency,hidden,run,busy,close,own
         {action(plan.paused?'Resume '+plan.title:'Pause '+plan.title,()=>run(async()=>{
           await call('recurring/'+plan.id,{paused:!plan.paused},'PATCH');await load();
         }))}
+        {plan.editable&&!hidden&&action('Edit future schedule for '+plan.title,()=>run(()=>beginEdit(plan)))}
+        {plan.paused&&!plan.editable&&<Text style={s.muted}>This plan already has occurrence history. Create a new plan for changed terms.</Text>}
         {action('Show history for '+plan.title,()=>run(async()=>setHistory({title:plan.title,rows:await call('recurring/'+plan.id+'/history')})))}
       </View>)}
       {history && <><Text style={s.section}>{history.title} history</Text>

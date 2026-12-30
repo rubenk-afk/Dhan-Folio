@@ -18,6 +18,10 @@ public class RecurringController {
     @PostMapping public RecurringService.Plan create(Authentication auth,@Valid @RequestBody RecurringService.Input input) {
         return service.create((Long)auth.getPrincipal(),input);
     }
+    @PutMapping("/{id}") public RecurringService.Plan edit(Authentication auth,@PathVariable long id,
+                                                           @Valid @RequestBody RecurringService.EditInput input) {
+        return service.edit((Long)auth.getPrincipal(),id,input);
+    }
     public record Pause(@NotNull Boolean paused) {}
     @PatchMapping("/{id}") public RecurringService.Plan pause(Authentication auth,@PathVariable long id,@Valid @RequestBody Pause input) {
         return service.pause((Long)auth.getPrincipal(),id,input.paused());

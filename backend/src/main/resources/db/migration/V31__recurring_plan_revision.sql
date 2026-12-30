@@ -1,0 +1,1 @@
+ALTER TABLE recurring_plans ADD COLUMN revision INT NOT NULL DEFAULT 0;

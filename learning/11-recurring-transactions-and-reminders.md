@@ -98,3 +98,5 @@ The test creates a fictional user. It checks schedule creation retries, concurre
 The full backend suite passed **90 tests**, including monthly and leap-year date cases. The JavaScript suite now passes **18 tests**. The native ARM64 release preview compiled successfully, including the UPI module, and its APK signature verified. Device installation and notification delivery remain open because no phone was connected.
 
 The browser check created a fictional **Demo subscription** plan in the demo account, due December 23, 2026, for ₹49.00 with a one-day reminder. It remains in review mode and has posted no transaction. The launcher now runs a private copy of the backend JAR so rebuilding or running Maven verification cannot replace the running server's classes.
+
+For a paused plan with no occurrence history, use [Lesson 31](31-recurring-plan-correction.md) to review and correct future terms.

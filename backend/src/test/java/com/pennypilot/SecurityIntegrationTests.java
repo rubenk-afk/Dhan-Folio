@@ -404,6 +404,7 @@ class SecurityIntegrationTests extends MySqlIntegrationTest {
         assertEquals(200,call("POST","/api/security/reauth",bearer(token),"{\"password\":\"Test-only-Password1!\"}").statusCode());
         JsonNode backup=body(call("POST","/api/privacy/backup",bearer(token),json.writeValueAsString(Map.of("passphrase",passphrase))));
         String input=json.writeValueAsString(Map.of("passphrase",passphrase,"backup",backup));
+        jdbc.sql("DELETE FROM loan_events WHERE user_id=:user AND kind='REVERSAL'").param("user",owner.getId()).update();
         jdbc.sql("DELETE FROM loan_events WHERE user_id=:user").param("user",owner.getId()).update();
         jdbc.sql("DELETE FROM loans WHERE user_id=:user").param("user",owner.getId()).update();
         jdbc.sql("DELETE FROM accounts WHERE user_id=:user").param("user",owner.getId()).update();
