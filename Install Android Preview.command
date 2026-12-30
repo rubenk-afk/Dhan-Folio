@@ -4,6 +4,7 @@ cd "${0:A:h}"
 project=$PWD
 workspace="$project/../../work"
 apk="$project/../Dhan-Folio-Android-Group-Cash-Allocation-Preview.apk"
+checksum="$apk.sha256"
 if [[ -x "$workspace/android-sdk/platform-tools/adb" ]]; then
   adb="$workspace/android-sdk/platform-tools/adb"
 else
@@ -11,6 +12,15 @@ else
 fi
 if [[ ! -x "$adb" || ! -f "$apk" ]]; then
   print "Keep the preview APK beside the project folder and install Android platform tools."
+  exit 1
+fi
+if [[ ! -f "$checksum" ]] || ! read -r expected_hash expected_file < "$checksum"; then
+  print "The preview APK checksum is missing or unreadable. Keep the existing Dhan Folio app installed."
+  exit 1
+fi
+actual_hash=$(shasum -a 256 "$apk" | awk '{print $1}')
+if [[ "$expected_file" != "${apk:t}" || "$expected_hash" != "$actual_hash" ]]; then
+  print "The preview APK does not match its checksum. Keep the existing Dhan Folio app installed."
   exit 1
 fi
 sdk="${ANDROID_HOME:-$HOME/Library/Android/sdk}"

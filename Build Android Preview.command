@@ -45,5 +45,10 @@ fi
 cp -p "$key_backup" android/app/debug.keystore
 cd android
 ./gradlew :app:assembleRelease -PndkVersion=28.2.13676358   -PreactNativeArchitectures=arm64-v8a -Pkotlin.compiler.execution.strategy=in-process   --no-daemon --max-workers=2
-cp app/build/outputs/apk/release/app-release.apk "$project/../Dhan-Folio-Android-Group-Cash-Allocation-Preview.apk"
-print "Created Dhan-Folio-Android-Group-Cash-Allocation-Preview.apk beside the project folder."
+apk_name=Dhan-Folio-Android-Group-Cash-Allocation-Preview.apk
+apk="$project/../$apk_name"
+cp app/build/outputs/apk/release/app-release.apk "$apk.tmp"
+mv "$apk.tmp" "$apk"
+(cd "$project/.." && shasum -a 256 "$apk_name") > "$apk.sha256.tmp"
+mv "$apk.sha256.tmp" "$apk.sha256"
+print "Created $apk_name and its SHA-256 checksum beside the project folder."
