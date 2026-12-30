@@ -205,6 +205,10 @@ export default function GroupBook({token,currency,hidden,run,busy,close,backLabe
     return <View>{action('Back to group',()=>setForm(null))}
       <Text style={s.heading}>Allocate one cash entry</Text>
       <Text style={s.muted}>Select money already recorded in Activity, then choose at least two group repayments. This only classifies that cash; it does not change your account balance or send money. Cash and repayment dates may differ.</Text>
+      <Text style={s.section}>Group debt after recorded repayments</Text>
+      {book.balance.suggestedPayments.length?book.balance.suggestedPayments.map(p=><Text key={p.fromParticipantKey+'|'+p.toParticipantKey} style={s.muted}>
+        {p.fromName} → {p.toName} · {money(p.exactAmount)} still owed
+      </Text>):<Text style={s.muted}>No group debt remains.</Text>}
       {!form.entries.length && <Text style={s.muted}>No eligible ledger-currency manual cash entries. Record one in Activity first.</Text>}
       {form.entries.map(t=><View key={t.id} style={s.item}>
         {action((form.selected===t.id?'✓ ':'')+(t.description||t.type)+' · #'+t.id+' · '+money(t.exactAmount),

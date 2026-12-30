@@ -1,6 +1,6 @@
 # Dhan Folio product completion matrix
 
-This is the code-level status after the reviewed foreign refund increment. “Done locally” means implemented and covered by local automated or browser checks. It does not mean production ready or tested on the OnePlus. The product is **not complete**.
+This is the code-level status after the reviewed group cash allocation increment. “Done locally” means implemented and covered by local automated or fictional signed-in web checks. It does not mean production ready or tested on the OnePlus. The product is **not complete**.
 
 | Requirement | Status | Evidence / next work |
 | --- | --- | --- |

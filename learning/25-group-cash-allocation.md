@@ -4,7 +4,7 @@ This Lesson 11 extension classifies money that was **already** recorded in Activ
 
 1. Record a fictional shared bill and at least two repayments in one group. The group balances show the remaining debt after each repayment.
 2. Record one uncategorized manual income entry if friends repaid you, or one uncategorized manual expense entry if you repaid them. Use an account in your ledger currency. Its amount must cover the selected repayments.
-3. In **Groups → Repayments**, choose **Allocate one cash entry across repayments**. Select the cash entry. The screen shows its full amount, any amount already allocated in your other groups, and the remaining available amount.
+3. In **Groups → Repayments**, choose **Allocate one cash entry across repayments**. Select the cash entry. The screen shows the group's debt still owed after recorded repayments, the cash entry's full amount, any amount already allocated in your other groups, and the remaining available amount.
 4. Select at least two unmatched repayments of the matching direction. Review their individual amounts, the selected total and the cash amount left afterward. Check the review box, then confirm. The server rechecks account ownership, transaction revision, direction, remaining cash and every repayment in one database transaction.
 5. Reopen the group to see each linked repayment. **Unlink cash entry** removes only that classification. It does not reverse the actual cash entry or the group repayment. Unlink every allocation before editing or trashing its cash entry.
 
