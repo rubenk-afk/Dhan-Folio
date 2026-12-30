@@ -33,7 +33,7 @@ export default function StatementReview({token,run,busy,close,hidden}){
     const inspected=statement.inspect(input);
     const standard=inspected.headers.map(value=>value.toLowerCase()).join('|')==='date|description|debit|credit';
     setColumns(inspected);setMapping(standard?{amountMode:'SEPARATE',date:0,description:1,debit:2,credit:3}:
-      {amountMode:null,date:null,description:null,debit:null,credit:null,amount:null,negativeMeans:null});
+      {amountMode:null,date:null,description:null,debit:null,credit:null,amount:null,direction:null,negativeMeans:null,markerPair:null});
     setMappedPreview(null);clearReview();
   }
   function previewMapping(){
@@ -93,7 +93,7 @@ export default function StatementReview({token,run,busy,close,hidden}){
     <Text style={s.muted}>Show amounts on the dashboard before comparing or exporting financial data.</Text></View>;
   return <View>{action('Back to Profile',close)}
     <Text style={s.heading}>Compare statement CSV</Text>
-    <Text style={s.muted}>Choose a UTF-8 CSV file up to 1 MB or paste up to 500 statement rows. Review separate debit and credit columns, or explicitly choose a signed amount column and what its negative sign means. Choose YYYY-MM-DD or DD/MM/YYYY for the whole file. Amounts use two decimal places. Comparing is read-only. Only selected unmatched rows post after explicit confirmation.</Text>
+    <Text style={s.muted}>Choose a UTF-8 CSV file up to 1 MB or paste up to 500 statement rows. Review separate debit and credit columns, one signed amount, or an amount with a direction marker. Choose YYYY-MM-DD or DD/MM/YYYY for the whole file. Amounts use two decimal places. Comparing is read-only. Only selected unmatched rows post after explicit confirmation.</Text>
     <Text style={s.field}>Account</Text>
     {accounts.map(a=><View key={a.id}>{action((a.id===account?'✓ ':'')+a.name+' · '+a.currency+' · '+a.balance,()=>{setAccount(a.id);clearReview();setMappedPreview(null);setBalanceReview(null);})}</View>)}
     <Text style={s.field}>Statement CSV</Text>
@@ -110,11 +110,15 @@ export default function StatementReview({token,run,busy,close,hidden}){
         setMapping(previous=>({...previous,amountMode:'SEPARATE'}));setMappedPreview(null);clearReview();})}
       {action((mapping?.amountMode==='SIGNED'?'✓ ':'')+'One signed amount column',()=>{
         setMapping(previous=>({...previous,amountMode:'SIGNED'}));setMappedPreview(null);clearReview();})}
+      {action((mapping?.amountMode==='MARKER'?'✓ ':'')+'Amount and direction marker columns',()=>{
+        setMapping(previous=>({...previous,amountMode:'MARKER'}));setMappedPreview(null);clearReview();})}
       <Text style={s.field}>Date format · choose the format printed on your statement</Text>
       {['YYYY-MM-DD','DD/MM/YYYY'].map(format=><View key={format}>{action(
         ((mapping?.dateFormat??'YYYY-MM-DD')===format?'✓ ':'')+format+(format==='DD/MM/YYYY'?' · 31/12/2026':' · 2026-12-31'),
         ()=>{setMapping(previous=>({...previous,dateFormat:format}));setMappedPreview(null);clearReview();})}</View>)}
-      {(mapping?.amountMode==='SIGNED'?['date','description','amount']:['date','description','debit','credit']).map(role=><View key={role} style={s.item}>
+      {(mapping?.amountMode==='SIGNED'?['date','description','amount']:
+        mapping?.amountMode==='MARKER'?['date','description','amount','direction']:
+        ['date','description','debit','credit']).map(role=><View key={role} style={s.item}>
         <Text style={s.field}>{role.toUpperCase()} · {mapping?.[role]==null?'choose a column':columns.headers[mapping[role]]+' (#'+(mapping[role]+1)+')'}</Text>
         {columns.headers.map((name,index)=><View key={index}>{action((mapping?.[role]===index?'✓ ':'')+'Column '+(index+1)+' · '+name,
           ()=>{setMapping(previous=>({...previous,[role]:index}));setMappedPreview(null);clearReview();})}</View>)}
@@ -125,6 +129,13 @@ export default function StatementReview({token,run,busy,close,hidden}){
           (side==='DEBIT'?'Negative means money leaving this account':'Negative means money entering this account'),
           ()=>{setMapping(previous=>({...previous,negativeMeans:side}));setMappedPreview(null);clearReview();})}</View>)}
         <Text style={s.muted}>Positive amounts mean the opposite side. Check several example rows below before comparing. A wrong sign choice can reverse income and expenses.</Text>
+      </View>}
+      {mapping?.amountMode==='MARKER'&&<View style={s.item}>
+        <Text style={s.field}>Printed direction labels · first means debit, second means credit</Text>
+        {['DR/CR','CR/DR','DEBIT/CREDIT','CREDIT/DEBIT'].map(pair=><View key={pair}>{action(
+          (mapping.markerPair===pair?'✓ ':'')+pair.split('/')[0]+' is money out · '+pair.split('/')[1]+' is money in',
+          ()=>{setMapping(previous=>({...previous,markerPair:pair}));setMappedPreview(null);clearReview();})}</View>)}
+        <Text style={s.muted}>Only the exact chosen labels are accepted, ignoring letter case and outer spaces. Check debit and credit examples in the preview.</Text>
       </View>}
       {action('Preview mapped rows',()=>run(previewMapping))}
     </View>}

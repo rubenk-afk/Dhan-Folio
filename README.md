@@ -24,6 +24,8 @@
 
 [Review a signed-amount statement](learning/29-signed-statement-amounts.md) explains explicit sign direction and debit/credit preview.
 
+[Review a direction-marked statement](learning/30-direction-marked-statements.md) explains explicit amount and DR/CR column mapping.
+
 [Select an encrypted backup file on Android](learning/28-backup-file-restore.md) explains the guarded local preview and restore confirmation.
 
 [Personal cost and statement comparison walkthrough](learning/16-personal-cost-and-csv.md) explains purchase-month share reporting, CSV paste review and ledger export.

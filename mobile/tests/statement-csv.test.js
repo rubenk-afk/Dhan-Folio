@@ -78,3 +78,30 @@ test('signed amount rejects missing convention, duplicate columns and unsafe amo
     assert.throws(()=>toReviewRows(row(value),signed),/amount|number of columns/i);
   assert.throws(()=>toReviewRows(row('-12.50')+'\n2026-01-16,Other,1.00,extra',signed),/different number/);
 });
+
+const marked={date:0,description:1,amount:2,direction:3,amountMode:'MARKER',markerPair:'DR/CR'};
+test('amount plus direction marker maps only explicitly reviewed debit and credit labels',()=>{
+  const csv='Date,Description,Amount,Type\n2026-01-15,Fictional tea,12.50,dr\n2026-01-16,Fictional pay,7.00, CR ';
+  assert.deepEqual(toReviewRows(csv,marked),[
+    {date:'2026-01-15',description:'Fictional tea',debit:'12.50'},
+    {date:'2026-01-16',description:'Fictional pay',credit:'7.00'},
+  ]);
+  assert.deepEqual(toReviewRows(csv,{...marked,markerPair:'CR/DR'}),[
+    {date:'2026-01-15',description:'Fictional tea',credit:'12.50'},
+    {date:'2026-01-16',description:'Fictional pay',debit:'7.00'},
+  ]);
+  const named='Date,Description,Amount,Type\n2026-01-15,Tea,12.50,Debit';
+  assert.deepEqual(toReviewRows(named,{...marked,markerPair:'DEBIT/CREDIT'}),[
+    {date:'2026-01-15',description:'Tea',debit:'12.50'},
+  ]);
+});
+test('direction-marker mapping rejects unknown labels, signed or zero amount and reused columns',()=>{
+  const row=(amount,type)=>'Date,Description,Amount,Type\n2026-01-15,Item,'+amount+','+type;
+  assert.throws(()=>toReviewRows(row('12.50','DR'),{...marked,markerPair:null}),/Choose which printed/);
+  assert.throws(()=>toReviewRows(row('12.50','DR'),{...marked,direction:2}),/four different/);
+  for(const marker of ['','D','UNKNOWN','DEBIT','CR/DR'])
+    assert.throws(()=>toReviewRows(row('12.50',marker),marked),/Unknown direction marker/);
+  for(const value of ['-12.50','+12.50','0','0.00','12.345','₹12.50'])
+    assert.throws(()=>toReviewRows(row(value,'DR'),marked),/amount|nonnegative/i);
+  assert.throws(()=>toReviewRows(row('12.50','DR')+'\n2026-01-16,Other,2.00',marked),/different number/);
+});

@@ -39,19 +39,32 @@ function columns(text,mapping){
     return rows.slice(1);
   }
   inspect(text);
-  const signed=mapping.amountMode==='SIGNED';
-  if(mapping.amountMode && !['SEPARATE','SIGNED'].includes(mapping.amountMode))
-    throw Error('Choose separate debit and credit columns or one signed amount column.');
-  const positions=signed?['date','description','amount'].map(role=>mapping[role]):header.map(role=>mapping[role]);
+  const signed=mapping.amountMode==='SIGNED',marked=mapping.amountMode==='MARKER';
+  if(mapping.amountMode && !['SEPARATE','SIGNED','MARKER'].includes(mapping.amountMode))
+    throw Error('Choose separate debit and credit, signed amount, or amount plus direction marker.');
+  const roles=signed?['date','description','amount']:marked?['date','description','amount','direction']:header;
+  const positions=roles.map(role=>mapping[role]);
   if(positions.some(index=>!Number.isInteger(index) || index<0 || index>=rows[0].length) ||
       new Set(positions).size!==positions.length)
     throw Error(signed?'Choose three different columns for date, description and signed amount.':
+      marked?'Choose four different columns for date, description, amount and direction marker.':
       'Choose four different columns for date, description, debit and credit.');
   if(signed && !['DEBIT','CREDIT'].includes(mapping.negativeMeans))
     throw Error('Choose what a negative amount means for this account.');
+  if(marked && !['DR/CR','CR/DR','DEBIT/CREDIT','CREDIT/DEBIT'].includes(mapping.markerPair))
+    throw Error('Choose which printed direction marker means debit and credit.');
   return rows.slice(1).map((row,i)=>{
     if(row.length!==rows[0].length)throw Error('Row '+(i+2)+' has a different number of columns.');
-    if(!signed)return positions.map(index=>row[index]);
+    if(!signed && !marked)return positions.map(index=>row[index]);
+    if(marked){
+      const [date,description,rawAmount,rawDirection]=positions.map(index=>row[index]);
+      const amount=rawAmount.trim(),direction=rawDirection.trim().toUpperCase();
+      const [debitMarker,creditMarker]=mapping.markerPair.split('/');
+      if(direction!==debitMarker && direction!==creditMarker)
+        throw Error('Unknown direction marker on row '+(i+2)+'. Use only the reviewed debit and credit labels.');
+      if(exact(amount)==='0')throw Error('Zero amount on row '+(i+2)+'.');
+      return [date,description,direction===debitMarker?amount:'',direction===creditMarker?amount:''];
+    }
     const [date,description,rawAmount]=positions.map(index=>row[index]);
     const value=rawAmount.trim();
     if(!/^-?(?:0|[1-9]\d{0,16})(?:\.\d{1,2})?$/.test(value))

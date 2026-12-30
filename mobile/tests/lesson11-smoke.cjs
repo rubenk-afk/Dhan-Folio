@@ -99,9 +99,9 @@ async function main() {
   },409);
 
   const date = new Date().toISOString().slice(0, 10);
-  const csv = 'Booked,Details,Signed amount\n' + date + ',Fictional tea,-12.50';
-  const mapped = statement.toReviewRows(csv, {date: 0, description: 1, amount: 2,
-    amountMode: 'SIGNED', negativeMeans: 'DEBIT'});
+  const csv = 'Booked,Details,Amount,Type\n' + date + ',Fictional tea,12.50,DR';
+  const mapped = statement.toReviewRows(csv, {date: 0, description: 1, amount: 2,direction:3,
+    amountMode: 'MARKER', markerPair: 'DR/CR'});
   const review = await request('statements/review', 'POST', {accountId: bank.id, rows: mapped});
   assert.equal(review.rows[0].status, 'UNMATCHED');
   assert.equal((await request('accounts')).find(account => account.id === bank.id).exactBalance, '905.00');
@@ -176,7 +176,7 @@ async function main() {
   assert.equal(backupPreview.restoreAvailable,false,'Nonempty fictional account must not be overwritten');
   await request('auth/logout', 'POST', {}, 204);
   await request('accounts', 'GET', undefined, 401);
-  console.log('Lesson 11 local fixture passed: email, onboarding, loan corrections, signed statement, refunds, group allocation and encrypted backup preview.');
+  console.log('Lesson 11 local fixture passed: email, onboarding, loan corrections, direction-marked statement, refunds, group allocation and encrypted backup preview.');
 }
 
 main().catch(error => { console.error(error.message); process.exitCode = 1; });
