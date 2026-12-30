@@ -22,6 +22,8 @@
 
 [Select and review a statement CSV file](learning/27-csv-file-selection.md) explains bounded local file selection, explicit column mapping and the separate posting confirmation.
 
+[Review a signed-amount statement](learning/29-signed-statement-amounts.md) explains explicit sign direction and debit/credit preview.
+
 [Select an encrypted backup file on Android](learning/28-backup-file-restore.md) explains the guarded local preview and restore confirmation.
 
 [Personal cost and statement comparison walkthrough](learning/16-personal-cost-and-csv.md) explains purchase-month share reporting, CSV paste review and ledger export.

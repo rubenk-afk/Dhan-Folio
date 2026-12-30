@@ -45,7 +45,7 @@ fi
 cp -p "$key_backup" android/app/debug.keystore
 cd android
 ./gradlew :app:assembleRelease -PndkVersion=28.2.13676358   -PreactNativeArchitectures=arm64-v8a -Pkotlin.compiler.execution.strategy=in-process   --no-daemon --max-workers=2
-apk_name=Dhan-Folio-Android-CSV-Dates-Preview.apk
+apk_name=Dhan-Folio-Android-Signed-CSV-Preview.apk
 apk="$project/../$apk_name"
 cp app/build/outputs/apk/release/app-release.apk "$apk.tmp"
 mv "$apk.tmp" "$apk"

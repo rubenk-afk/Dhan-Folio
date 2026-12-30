@@ -1,0 +1,7 @@
+# Lesson 29: review a statement with one signed amount column
+
+Use a fictional CSV statement in **Profile → Compare statement CSV**. Choose the account and select or paste a file with a date column, description column and one signed amount column. Select **Review CSV columns**, choose **One signed amount column**, then map the three columns. Choose whether a negative amount means money **leaving** or **entering** that account. Positive amounts mean the opposite. Check this against the statement's own debit and credit examples; the app does not infer it from the column name.
+
+Choose the printed date format, then **Preview mapped rows**. Read several debit and credit examples. The preview converts the signed values into separate positive debit or credit amounts and normalized dates. If the mapping is wrong, change it and preview again. **Confirm mapping and compare on server** sends the validated rows for temporary match and duplicate review; comparison alone changes no balance. Only explicitly selected unmatched rows can be posted after a separate confirmation.
+
+The parser accepts plain positive or negative decimal amounts with at most two digits after the decimal point. Zero, plus signs, parentheses, currency symbols, ambiguous `CR`/`DR` suffixes, duplicate mapped columns and uneven rows are rejected. The original separate debit and credit format remains supported. Local tests and an isolated fictional signed-in flow passed; a real bank format and physical OnePlus chooser still need a disposable check.

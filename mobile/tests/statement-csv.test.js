@@ -56,3 +56,25 @@ test('day-first rejects mixed and impossible dates and preserves leap days',()=>
 test('unsupported date formats are not guessed',()=>{
   assert.throws(()=>toReviewRows(sampleDate('2026-01-01'),{...dayFirst,dateFormat:'auto'}),/supported date/);
 });
+
+const signed={date:0,description:1,amount:2,amountMode:'SIGNED',negativeMeans:'DEBIT'};
+test('signed amount uses only the reviewed column and explicit negative convention',()=>{
+  const csv='Date,Description,Amount\n2026-01-15,Fictional tea,-12.50\n2026-01-16,Fictional pay,7.00';
+  assert.deepEqual(inspect(csv),{headers:['Date','Description','Amount'],count:2});
+  assert.deepEqual(toReviewRows(csv,signed),[
+    {date:'2026-01-15',description:'Fictional tea',debit:'12.50'},
+    {date:'2026-01-16',description:'Fictional pay',credit:'7.00'},
+  ]);
+  assert.deepEqual(toReviewRows(csv,{...signed,negativeMeans:'CREDIT'}),[
+    {date:'2026-01-15',description:'Fictional tea',credit:'12.50'},
+    {date:'2026-01-16',description:'Fictional pay',debit:'7.00'},
+  ]);
+});
+test('signed amount rejects missing convention, duplicate columns and unsafe amount formats',()=>{
+  const row=value=>'Date,Description,Amount\n2026-01-15,Item,'+value;
+  assert.throws(()=>toReviewRows(row('-12.50'),{...signed,negativeMeans:null}),/negative amount means/);
+  assert.throws(()=>toReviewRows(row('-12.50'),{...signed,amount:1}),/three different/);
+  for(const value of ['+12.50','(12.50)','1,000.00','-0','0.00','-0.00','-12.345','--12.50','12.50 CR',''])
+    assert.throws(()=>toReviewRows(row(value),signed),/amount|number of columns/i);
+  assert.throws(()=>toReviewRows(row('-12.50')+'\n2026-01-16,Other,1.00,extra',signed),/different number/);
+});

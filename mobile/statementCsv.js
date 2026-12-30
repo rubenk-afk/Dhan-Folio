@@ -26,9 +26,9 @@ function exact(value){
 }
 function inspect(text){
   const rows=cells(text.replace(/^\uFEFF/,''));
-  if(rows.length<2 || rows[0].length<4 || rows[0].length>20 || rows.length>501 ||
+  if(rows.length<2 || rows[0].length<3 || rows[0].length>20 || rows.length>501 ||
       rows[0].some(value=>!value.trim() || value.length>100))
-    throw Error('Use a CSV header with 4 to 20 named columns and 1 to 500 rows.');
+    throw Error('Use a CSV header with 3 to 20 named columns and 1 to 500 rows.');
   return {headers:rows[0].map(value=>value.trim()),count:rows.length-1};
 }
 function columns(text,mapping){
@@ -39,13 +39,27 @@ function columns(text,mapping){
     return rows.slice(1);
   }
   inspect(text);
-  const positions=header.map(role=>mapping[role]);
+  const signed=mapping.amountMode==='SIGNED';
+  if(mapping.amountMode && !['SEPARATE','SIGNED'].includes(mapping.amountMode))
+    throw Error('Choose separate debit and credit columns or one signed amount column.');
+  const positions=signed?['date','description','amount'].map(role=>mapping[role]):header.map(role=>mapping[role]);
   if(positions.some(index=>!Number.isInteger(index) || index<0 || index>=rows[0].length) ||
-      new Set(positions).size!==4)
-    throw Error('Choose four different columns for date, description, debit and credit.');
+      new Set(positions).size!==positions.length)
+    throw Error(signed?'Choose three different columns for date, description and signed amount.':
+      'Choose four different columns for date, description, debit and credit.');
+  if(signed && !['DEBIT','CREDIT'].includes(mapping.negativeMeans))
+    throw Error('Choose what a negative amount means for this account.');
   return rows.slice(1).map((row,i)=>{
     if(row.length!==rows[0].length)throw Error('Row '+(i+2)+' has a different number of columns.');
-    return positions.map(index=>row[index]);
+    if(!signed)return positions.map(index=>row[index]);
+    const [date,description,rawAmount]=positions.map(index=>row[index]);
+    const value=rawAmount.trim();
+    if(!/^-?(?:0|[1-9]\d{0,16})(?:\.\d{1,2})?$/.test(value))
+      throw Error('Invalid signed amount on row '+(i+2)+'. Use a plain number with at most two decimals.');
+    const negative=value.startsWith('-'),amount=negative?value.slice(1):value;
+    if(exact(amount)==='0')throw Error('Zero amount on row '+(i+2)+'.');
+    const debit=negative=== (mapping.negativeMeans==='DEBIT');
+    return [date,description,debit?amount:'',debit?'':amount];
   });
 }
 function parse(text,mapping){
