@@ -29,7 +29,7 @@ public class PrivacyExportService {
         var profile=rows("SELECT id,email,name,verified_phone,onboarded,ledger_currency,reimbursement_mode,hide_balances FROM users WHERE id=:user",user);
         if(profile.size()!=1)throw new ResponseStatusException(HttpStatus.UNAUTHORIZED);
         var result=new LinkedHashMap<String,Object>();
-        result.put("format","dhan-folio-user-export");result.put("version",9);result.put("exportedAt",Instant.now().toString());
+        result.put("format","dhan-folio-user-export");result.put("version",10);result.put("exportedAt",Instant.now().toString());
         result.put("profile",profile.get(0));
         result.put("accounts",rows("SELECT id,name,type,archived,balance,opening_balance,currency,provider,created_at FROM accounts WHERE user_id=:user ORDER BY id",user));
         result.put("categories",rows("SELECT id,name,type,archived FROM categories WHERE user_id=:user ORDER BY id",user));

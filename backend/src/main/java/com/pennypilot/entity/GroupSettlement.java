@@ -50,8 +50,8 @@ public class GroupSettlement {
     @JoinColumn(name = "to_friend_id")
     private Friend toFriend;
 
-    @OneToOne(fetch = FetchType.LAZY)
-    @JoinColumn(name = "linked_transaction_id", unique = true)
+    @ManyToOne(fetch = FetchType.LAZY)
+    @JoinColumn(name = "linked_transaction_id")
     private Transaction linkedTransaction;
 
     public Transaction getLinkedTransaction() { return linkedTransaction; }

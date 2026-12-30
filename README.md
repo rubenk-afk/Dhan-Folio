@@ -5,6 +5,7 @@
 [Start with the local preview handoff](learning/local-handoff.md). Use fictional data; device and hosted checks are still pending.
 
 [Partial group repayment from recorded cash](learning/21-partial-reimbursement-cash.md) explains the latest shared-expense workflow.
+[Allocate one cash entry across repayments](learning/25-group-cash-allocation.md) walks through the reviewed multi-settlement classification.
 
 [Reviewed statement row posting](learning/statement-import.md) explains server review, row selection, duplicate protection and atomic posting.
 

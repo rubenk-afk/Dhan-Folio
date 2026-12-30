@@ -318,6 +318,26 @@ class BackupValidationTests {
         var overpaid=copy(data);rows(overpaid,"groupSettlements").get(1).put("amount","7.00");
         assertThrows(ResponseStatusException.class,()->restorable(overpaid));
     }
+    @Test void versionTenAllowsReviewedSplitCashOnlyWithinItsExactMovement(){
+        var data=matchedCashHistory();data.put("version",10);
+        rows(data,"accounts").get(0).put("balance","97.00");
+        rows(data,"transactions").get(1).put("amount","7.00");
+        for(var row:rows(data,"transactions"))for(String field:List.of("native_amount","native_currency","ledger_per_native","conversion_date"))
+            row.put(field,null);
+        rows(data,"refunds").get(0).put("native_amount",null);
+        String when="2026-12-29T00:00:00Z";
+        rows(data,"groupSettlements").add(new LinkedHashMap<>(Map.of("id",20,"group_id",12,
+                "from_friend_id",11,"amount","3.00","linked_transaction_id",18,
+                "settled_at",when,"voided",false,"created_at",when)));
+        assertDoesNotThrow(()->restorable(data));
+        var over=copy(data);rows(over,"groupSettlements").get(1).put("amount","4.00");
+        assertThrows(ResponseStatusException.class,()->restorable(over));
+        var older=copy(data);older.put("version",9);
+        assertThrows(ResponseStatusException.class,()->restorable(older));
+        var wrongDirection=copy(data);rows(wrongDirection,"groupSettlements").get(1).remove("from_friend_id");
+        rows(wrongDirection,"groupSettlements").get(1).put("to_friend_id",11);
+        assertThrows(ResponseStatusException.class,()->restorable(wrongDirection));
+    }
     private Map<String,Object> upiHistory(){
         var data=core();rows(data,"accounts").get(0).put("balance","85.00");
         rows(data,"transactions").add(new LinkedHashMap<>(Map.of("id",21,"type","EXPENSE","amount","5.00",

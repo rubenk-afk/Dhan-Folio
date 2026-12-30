@@ -170,7 +170,7 @@ public class BackupRestoreService {
     static void validateRestorable(JsonNode root){
         EncryptedBackupService.validate(root);
         int version=root.path("version").asInt();
-        if(version!=4 && version!=5 && version!=6 && version!=7 && version!=8 && version!=9)throw conflict("This older backup has incomplete duplicate or timestamp history; create a fresh backup before restoring");
+        if(version!=4 && version!=5 && version!=6 && version!=7 && version!=8 && version!=9 && version!=10)throw conflict("This older backup has incomplete duplicate or timestamp history; create a fresh backup before restoring");
         Set<String> rootFields=new HashSet<>(Set.of("format","version","exportedAt","profile"));
         rootFields.addAll(Set.of(SECTIONS));
         if(!rootFields.containsAll(root.propertyNames()))throw conflict("Backup has fields this restore version does not understand");
@@ -489,7 +489,8 @@ public class BackupRestoreService {
                         amount(split,"amount",true).negate(),BigDecimal::add);
             }
         }
-        Set<Long> matchedCashTransactions=new HashSet<>();
+        Map<Long,BigDecimal> matchedCashTransactions=new HashMap<>();
+        Map<Long,String> matchedCashDirections=new HashMap<>();
         for(JsonNode row:root.path("groupSettlements")){
             long group=id(row,"group_id");Long from=optionalId(row,"from_friend_id"),to=optionalId(row,"to_friend_id");
             if(!groups.containsKey(group) || java.util.Objects.equals(from,to) ||
@@ -501,17 +502,22 @@ public class BackupRestoreService {
             if(linked!=null){
                 JsonNode entry=transactions.get(linked);
                 String required=to==null?"INCOME":from==null?"EXPENSE":null;
-                if(required==null || entry==null || !matchedCashTransactions.add(linked) ||
+                if(required==null || entry==null || version<10 && matchedCashTransactions.containsKey(linked) ||
                         !required.equals(entry.path("type").asText()) ||
                         !"MANUAL".equals(entry.path("payment_source").asText()) ||
                         optionalId(entry,"category_id")!=null || time(entry,"deleted_at",true)!=null ||
-                        amount(entry,"amount",true).compareTo(value)!=0 ||
+                        (version<10 ? value.compareTo(amount(entry,"amount",true))!=0 :
+                                matchedCashTransactions.getOrDefault(linked,BigDecimal.ZERO).add(value)
+                                        .compareTo(amount(entry,"amount",true))>0) ||
+                        matchedCashDirections.containsKey(linked) && !required.equals(matchedCashDirections.get(linked)) ||
                         recordedTransactions.contains(linked) || linkedExpenses.contains(linked) ||
                         !currency.equals(accountCurrencies.get(optionalId(entry,
                                 required.equals("INCOME")?"destination_account_id":"source_account_id"))) ||
                         java.util.stream.StreamSupport.stream(root.path("refunds").spliterator(),false)
                                 .anyMatch(refund->linked.equals(optionalId(refund,"original_transaction_id"))))
                     throw invalid("Invalid settlement cash match");
+                matchedCashTransactions.merge(linked,value,BigDecimal::add);
+                matchedCashDirections.put(linked,required);
             }
             bool(row,"voided");time(row,"settled_at",false);time(row,"created_at",false);
             if(linked!=null && bool(row,"voided"))throw invalid("Voided settlement has a cash match");

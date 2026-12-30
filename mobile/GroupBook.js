@@ -5,6 +5,7 @@ import {randomUUID} from 'expo-crypto';
 import {Button,s,} from './ui';
 import {decimal} from './money';
 import {cashCandidates} from './reimbursementCash';
+import {allocationCandidates,cents,formatted} from './groupCashAllocation';
 import {request} from './api';
 
 const owner={id:null,name:'You'};
@@ -93,6 +94,21 @@ export default function GroupBook({token,currency,hidden,run,busy,close,backLabe
       entries:cashCandidates(entries,accounts,payment,currency,true,
         book.settlements.map(s=>s.linkedTransactionId).filter(Boolean))});
   }
+  async function startAllocation(){
+    if(hidden)throw Error('Show amounts before allocating a cash entry.');
+    const [entries,accounts,totals]=await Promise.all([call('transactions'),call('accounts'),
+      call(book.path+'/settlements/cash-allocation-totals')]);
+    const candidates=allocationCandidates(entries,accounts,totals,currency);
+    setForm({kind:'allocation',entries:candidates,selected:null,settlementIds:[],reviewed:false});
+  }
+  async function saveAllocation(){
+    const entry=form.entries.find(t=>t.id===form.selected);
+    const selected=book.settlements.filter(s=>form.settlementIds.includes(s.id));
+    if(!entry || !form.reviewed || selected.length<2)throw Error('Review one cash entry and at least two repayments.');
+    await call(book.path+'/settlements/cash-allocation',{
+      transactionId:entry.id,expectedRevision:entry.revision,settlementIds:selected.map(s=>s.id)});
+    await open(book.group);
+  }
   async function saveCashMatch(){
     const entry=form.entries.find(t=>t.id===form.selected);
     if(!entry || !form.reviewed)throw Error('Review and confirm the exact cash entry first.');
@@ -179,6 +195,35 @@ export default function GroupBook({token,currency,hidden,run,busy,close,backLabe
         {action('Confirm partial repayment and cash match',()=>run(savePartialCashMatch),!form.reviewed)}</>}
     </View>;
   }
+  if(form?.kind==='allocation') {
+    const chosen=form.entries.find(t=>t.id===form.selected);
+    const selected=book.settlements.filter(r=>form.settlementIds.includes(r.id));
+    const total=selected.reduce((sum,r)=>sum+cents(r.exactAmount),0n);
+    const eligible=book.settlements.filter(r=>!r.linkedTransactionId &&
+      (chosen?.type==='INCOME'?r.toFriendId===null && r.fromFriendId!==null:
+        chosen?.type==='EXPENSE'?r.fromFriendId===null && r.toFriendId!==null:false));
+    return <View>{action('Back to group',()=>setForm(null))}
+      <Text style={s.heading}>Allocate one cash entry</Text>
+      <Text style={s.muted}>Select money already recorded in Activity, then choose at least two group repayments. This only classifies that cash; it does not change your account balance or send money. Cash and repayment dates may differ.</Text>
+      {!form.entries.length && <Text style={s.muted}>No eligible ledger-currency manual cash entries. Record one in Activity first.</Text>}
+      {form.entries.map(t=><View key={t.id} style={s.item}>
+        {action((form.selected===t.id?'✓ ':'')+(t.description||t.type)+' · #'+t.id+' · '+money(t.exactAmount),
+          ()=>edit({selected:t.id,settlementIds:[],reviewed:false}))}
+        <Text style={s.muted}>Already allocated {money(t.allocated)} · available {money(t.remaining)} · {t.type}</Text>
+      </View>)}
+      {chosen && <><Text style={s.section}>Repayments to allocate</Text>
+        {!eligible.length && <Text style={s.muted}>No unmatched repayments in this group match this cash direction.</Text>}
+        {eligible.map(r=><View key={r.id} style={s.item}>{action((form.settlementIds.includes(r.id)?'✓ ':'')+
+          r.fromName+' → '+r.toName+' · '+money(r.exactAmount),()=>edit({settlementIds:form.settlementIds.includes(r.id)?
+            form.settlementIds.filter(id=>id!==r.id):[...form.settlementIds,r.id],reviewed:false}))}</View>)}
+        <Text style={s.title}>Selected {money(formatted(total))} · remaining after allocation {money(formatted(chosen.remainingCents>total?chosen.remainingCents-total:0n))}</Text>
+        {total>chosen.remainingCents && <Text style={s.muted}>Selected repayments exceed the available cash amount.</Text>}
+        {selected.length>=2 && total<=chosen.remainingCents && <>
+          {action(form.reviewed?'✓ I checked the cash and repayments':'I checked the cash and repayments',()=>edit({reviewed:!form.reviewed}))}
+          {action('Confirm allocation without another cash movement',()=>run(saveAllocation),!form.reviewed)}
+        </>}</>}
+    </View>;
+  }
   return <View>{action('All groups',()=>run(home))}<Text style={s.heading}>{book.group.name}</Text>
     {action('Refresh group',()=>run(()=>open(book.group)))}
     <Text style={s.section}>Members</Text><Text style={s.title}>{people.map(p=>p.name).join(' · ')}</Text>
@@ -204,7 +249,10 @@ export default function GroupBook({token,currency,hidden,run,busy,close,backLabe
       {!e.voided && action(form?.voidBill===e.id?'Confirm void bill':'Void bill',()=>form?.voidBill===e.id?run(async()=>{
         await call(book.path+'/expenses/'+e.id,null,'DELETE');await open(book.group);
       }):setForm({voidBill:e.id}))}</View>)}
-    <Text style={s.section}>Repayments</Text>{book.settlements.map(r=><View key={r.id} style={s.item}>
+    <Text style={s.section}>Repayments</Text>
+    {book.settlements.filter(r=>!r.linkedTransactionId && (r.fromFriendId===null || r.toFriendId===null)).length>=2 &&
+      action('Allocate one cash entry across repayments',()=>run(startAllocation),hidden)}
+    {book.settlements.map(r=><View key={r.id} style={s.item}>
       <Text>{r.fromName} → {r.toName} · {money(r.exactAmount)}</Text>
       {r.linkedTransactionId?<>
         <Text style={s.muted}>Matched to cash entry #{r.linkedTransactionId}. The account balance was not changed by matching.</Text>

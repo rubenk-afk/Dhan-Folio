@@ -4,6 +4,7 @@ import com.pennypilot.dto.CreateGroupSettlementRequest;
 import com.pennypilot.dto.CreateMatchedGroupSettlementRequest;
 import com.pennypilot.dto.GroupSettlementResponse;
 import com.pennypilot.dto.MatchGroupSettlementRequest;
+import com.pennypilot.dto.AllocateGroupCashRequest;
 import com.pennypilot.service.GroupSettlementService;
 
 import jakarta.validation.Valid;
@@ -14,6 +15,7 @@ import org.springframework.security.core.Authentication;
 import org.springframework.web.bind.annotation.*;
 
 import java.util.List;
+import java.util.Map;
 
 @RestController
 @RequestMapping("/api/groups/{groupId}/settlements")
@@ -96,6 +98,17 @@ public class GroupSettlementController {
     }
 
     // VOID SETTLEMENT
+
+    @PostMapping("/cash-allocation")
+    public List<GroupSettlementResponse> allocateCash(@PathVariable Long groupId,
+            @Valid @RequestBody AllocateGroupCashRequest request, Authentication authentication) {
+        return settlementService.allocateCash((Long)authentication.getPrincipal(),groupId,request);
+    }
+
+    @GetMapping("/cash-allocation-totals")
+    public Map<Long,String> cashAllocationTotals(@PathVariable Long groupId, Authentication authentication) {
+        return settlementService.cashAllocationTotals((Long)authentication.getPrincipal(),groupId);
+    }
 
     @PostMapping("/{settlementId}/cash-match")
     public GroupSettlementResponse matchCash(@PathVariable Long groupId, @PathVariable Long settlementId,

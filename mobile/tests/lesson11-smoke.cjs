@@ -4,8 +4,10 @@ const assert = require('node:assert/strict');
 const {randomUUID} = require('node:crypto');
 const statement = require('../statementCsv');
 
-const api = 'http://127.0.0.1:8092/api/';
-const inbox = 'http://127.0.0.1:8025/api/v1/';
+const api = process.env.FOLIO_SMOKE_API || 'http://127.0.0.1:8092/api/';
+const inbox = process.env.FOLIO_SMOKE_INBOX || 'http://127.0.0.1:8025/api/v1/';
+const web = process.env.FOLIO_SMOKE_WEB || 'http://127.0.0.1:8081/';
+const origin = process.env.FOLIO_SMOKE_ORIGIN || web.replace(/\/$/, '');
 const email = randomUUID() + '@example.invalid';
 const password = randomUUID() + 'Ab1!';
 let token;
@@ -16,7 +18,7 @@ async function request(path, method = 'GET', body, expected = 200) {
     headers: {
       'Content-Type': 'application/json',
       'X-Folio-Client': 'web',
-      Origin: 'http://127.0.0.1:8081',
+      Origin: origin,
       ...(token ? {Authorization: 'Bearer ' + token} : {}),
     },
     body: body === undefined ? undefined : JSON.stringify(body),
@@ -42,7 +44,7 @@ async function confirmationCode() {
 }
 
 async function main() {
-  const page = await fetch('http://127.0.0.1:8081/');
+  const page = await fetch(web);
   assert.equal(page.status, 200, 'Lesson 11 web entry point');
   await request('accounts', 'GET', undefined, 401);
   await request('auth/supabase/signup', 'POST',
@@ -109,9 +111,42 @@ async function main() {
   }
   assert.equal((await request('accounts')).find(account => account.id === usd).exactBalance, '10.00');
   assert.equal((await request('transactions/' + foreignExpense + '/refunds')).length, 3);
+
+  const group = (await request('groups', 'POST', {name: 'Fictional dinner'}, 201)).id;
+  const friend = (await request('friends', 'POST', {name: 'Fictional roommate'}, 201)).id;
+  const groupPath = 'groups/' + group;
+  await request(groupPath + '/members', 'POST', {friendId: friend}, 201);
+  const meal = (await request('transactions', 'POST', {
+    type: 'EXPENSE', amount: '60.00', sourceAccountId: bank.id,
+    description: 'Fictional shared meal', clientRequestId: randomUUID(),
+  }, 201)).id;
+  await request(groupPath + '/expenses', 'POST', {title: 'Fictional shared meal', amount: '60.00',
+    sourceTransactionId: meal, splitMode: 'EQUAL', participants: [{friendId: null}, {friendId: friend}]}, 201);
+  const repayment = async amount => (await request(groupPath + '/settlements', 'POST', {
+    fromFriendId: friend, toFriendId: null, amount, clientRequestId: randomUUID(),
+  }, 201)).id;
+  const first = await repayment('10.00');
+  const second = await repayment('15.00');
+  const third = await repayment('5.00');
+  const receipt = (await request('transactions', 'POST', {
+    type: 'INCOME', amount: '25.00', destinationAccountId: bank.id,
+    description: 'Fictional group receipt', clientRequestId: randomUUID(),
+  }, 201)).id;
+  const beforeAllocation = (await request('accounts')).find(account => account.id === bank.id).exactBalance;
+  const allocationPath = groupPath + '/settlements/cash-allocation';
+  const allocation = {transactionId: receipt, expectedRevision: 0, settlementIds: [first, second]};
+  await request(allocationPath, 'POST', allocation);
+  await request(allocationPath, 'POST', allocation);
+  assert.equal((await request(groupPath + '/settlements/cash-allocation-totals'))[receipt], '25.00');
+  assert.equal((await request('accounts')).find(account => account.id === bank.id).exactBalance, beforeAllocation);
+  await request(allocationPath, 'POST', {...allocation, settlementIds: [first, third]}, 409);
+  assert.equal((await request(groupPath + '/settlements')).find(row => row.id === third).linkedTransactionId, null);
+  await request(groupPath + '/settlements/' + first + '/cash-match', 'DELETE', undefined, 204);
+  assert.equal((await request(groupPath + '/settlements/cash-allocation-totals'))[receipt], '15.00');
+  assert.equal((await request('accounts')).find(account => account.id === bank.id).exactBalance, beforeAllocation);
   await request('auth/logout', 'POST', {}, 204);
   await request('accounts', 'GET', undefined, 401);
-  console.log('Lesson 11 local fixture passed: email, onboarding, loan reversal, mapped statement and foreign refund replay.');
+  console.log('Lesson 11 local fixture passed: email, onboarding, loan reversal, statement, foreign refunds and split cash allocation.');
 }
 
 main().catch(error => { console.error(error.message); process.exitCode = 1; });

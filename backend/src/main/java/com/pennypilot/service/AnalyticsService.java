@@ -286,8 +286,8 @@ public class AnalyticsService {
     }
     private CashTotals reimbursementCash(long userId,Instant start,Instant end) {
         return jdbc.sql("""
-                SELECT COALESCE(SUM(CASE WHEN s.to_friend_id IS NULL THEN t.amount ELSE 0 END),0),
-                       COALESCE(SUM(CASE WHEN s.from_friend_id IS NULL THEN t.amount ELSE 0 END),0)
+                SELECT COALESCE(SUM(CASE WHEN s.to_friend_id IS NULL THEN s.amount ELSE 0 END),0),
+                       COALESCE(SUM(CASE WHEN s.from_friend_id IS NULL THEN s.amount ELSE 0 END),0)
                 FROM group_settlements s JOIN transactions t ON t.id=s.linked_transaction_id
                 WHERE s.owner_id=:user AND t.user_id=:user AND s.voided=0
                   AND t.deleted_at IS NULL AND t.occurred_at>=:start AND t.occurred_at<:end

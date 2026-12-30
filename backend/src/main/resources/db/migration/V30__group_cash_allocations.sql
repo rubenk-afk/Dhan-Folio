@@ -1,0 +1,2 @@
+CREATE INDEX idx_group_settlement_cash_transaction ON group_settlements(linked_transaction_id);
+ALTER TABLE group_settlements DROP INDEX uk_group_settlement_cash_transaction;

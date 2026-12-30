@@ -169,7 +169,7 @@ class SecurityIntegrationTests extends MySqlIntegrationTest {
         var exported=call("GET","/api/privacy/export",bearer(token),null);
         assertEquals(200,exported.statusCode());assertTrue(exported.headers().firstValue("Content-Disposition").orElse("").contains("attachment"));
         assertEquals("no-store",exported.headers().firstValue("Cache-Control").orElse(""));
-        var data=body(exported);assertEquals(9,data.get("version").asInt());
+        var data=body(exported);assertEquals(10,data.get("version").asInt());
         assertEquals(owner.getEmail(),data.get("profile").get("email").asText());
         assertEquals(1,data.get("accounts").size());assertEquals(1,data.get("transactions").size());
         assertEquals(1,data.get("refunds").size());assertEquals(1,data.get("budgets").size());
@@ -415,12 +415,21 @@ class SecurityIntegrationTests extends MySqlIntegrationTest {
                 .param("user",user).param("group",group).param("friend",friend)
                 .param("key",UUID.randomUUID().toString()).update();
         var cash=call("POST","/api/transactions",bearer(token),json.writeValueAsString(Map.of(
-                "type","INCOME","amount","3.00","destinationAccountId",account,
+                "type","INCOME","amount","4.00","destinationAccountId",account,
                 "description","Fictional group repayment")));
         assertEquals(201,cash.statusCode(),cash.body());
         long cashId=body(cash).get("id").asLong();
         jdbc.sql("UPDATE group_settlements SET linked_transaction_id=:transaction WHERE owner_id=:user AND group_id=:group")
                 .param("transaction",cashId).param("user",user).param("group",group).update();
+        long firstSettlement=jdbc.sql("SELECT id FROM group_settlements WHERE owner_id=:user AND group_id=:group")
+                .param("user",user).param("group",group).query(Long.class).single();
+        var third=call("POST","/api/groups/"+group+"/settlements",bearer(token),json.writeValueAsString(Map.of(
+                "clientRequestId",UUID.randomUUID().toString(),"fromFriendId",friend,"amount","1.00")));
+        assertEquals(201,third.statusCode(),third.body());
+        long thirdSettlement=body(third).get("id").asLong();
+        assertEquals(200,call("POST","/api/groups/"+group+"/settlements/cash-allocation",bearer(token),
+                json.writeValueAsString(Map.of("transactionId",cashId,"expectedRevision",0,
+                        "settlementIds",List.of(firstSettlement,thirdSettlement)))).statusCode());
         var secondCash=call("POST","/api/transactions",bearer(token),json.writeValueAsString(Map.of(
                 "type","INCOME","amount","2.00","destinationAccountId",account,
                 "description","Fictional second partial repayment")));
@@ -464,16 +473,20 @@ class SecurityIntegrationTests extends MySqlIntegrationTest {
                 .param("expense",newExpense).param("friend",newFriend).param("key","FRIEND:"+newFriend).query(Integer.class).single());
         assertEquals(1,jdbc.sql("SELECT COUNT(*) FROM receipt_attachments WHERE shared_expense_id=:expense")
                 .param("expense",newExpense).query(Integer.class).single());
-        assertEquals(2,jdbc.sql("SELECT COUNT(*) FROM group_settlements s JOIN transactions t ON t.id=s.linked_transaction_id " +
-                "WHERE s.owner_id=:user AND t.user_id=:user AND s.group_id=:group AND s.amount=t.amount")
+        assertEquals(3,jdbc.sql("SELECT COUNT(*) FROM group_settlements s JOIN transactions t ON t.id=s.linked_transaction_id " +
+                "WHERE s.owner_id=:user AND t.user_id=:user AND s.group_id=:group")
                 .param("user",user).param("group",newGroup).query(Integer.class).single());
-        assertEquals(0,new java.math.BigDecimal("105.00").compareTo(jdbc.sql("SELECT balance FROM accounts WHERE id=:account")
+        assertEquals(2,jdbc.sql("SELECT COUNT(*) FROM group_settlements s WHERE s.owner_id=:user " +
+                "AND s.group_id=:group AND s.linked_transaction_id=(SELECT linked_transaction_id FROM group_settlements " +
+                "WHERE owner_id=:user AND group_id=:group AND amount=3 LIMIT 1)")
+                .param("user",user).param("group",newGroup).query(Integer.class).single());
+        assertEquals(0,new java.math.BigDecimal("106.00").compareTo(jdbc.sql("SELECT balance FROM accounts WHERE id=:account")
                 .param("account",jdbc.sql("SELECT id FROM accounts WHERE user_id=:user")
                         .param("user",user).query(Long.class).single()).query(java.math.BigDecimal.class).single()));
         JsonNode balances=body(call("GET","/api/groups/"+newGroup+"/balances",bearer(token),null));
         assertEquals(0,new java.math.BigDecimal("10.00").compareTo(new java.math.BigDecimal(balances.get("totalExpenses").asText())));
         boolean found=false;for(JsonNode item:balances.get("balances"))if(item.get("friendId")!=null && item.get("friendId").asLong()==newFriend){
-            assertEquals(0,new java.math.BigDecimal("-3.00").compareTo(new java.math.BigDecimal(item.get("netBalance").asText())));found=true;}
+            assertEquals(0,new java.math.BigDecimal("-2.00").compareTo(new java.math.BigDecimal(item.get("netBalance").asText())));found=true;}
         assertTrue(found);
         assertEquals("ALREADY_RESTORED",body(call("POST","/api/privacy/backup/restore",bearer(token),restoreInput)).get("status").asText());
     }

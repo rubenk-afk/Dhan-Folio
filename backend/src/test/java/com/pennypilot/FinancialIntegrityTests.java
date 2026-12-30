@@ -278,6 +278,36 @@ class FinancialIntegrityTests extends MySqlIntegrationTest {
         amount("121",money(bank));
     }
 
+    @Test void reviewedCashAllocationAcrossRepaymentsNeverMovesCashTwice() {
+        shared("100");
+        var first=settlements.createSettlement(user,group,settlement(UUID.randomUUID(),"10",null));
+        var second=settlements.createSettlement(user,group,settlement(UUID.randomUUID(),"15",null));
+        var third=settlements.createSettlement(user,group,settlement(UUID.randomUUID(),"10",null));
+        Long cash=transactions.createTransaction(user,payment(TransactionType.INCOME,"30",null,bank));
+        Long foreign=transactions.createTransaction(other,payment(TransactionType.INCOME,"30",null,foreignAccount));
+        var selection=new AllocateGroupCashRequest(cash,0L,List.of(first.id(),second.id()));
+        status(404,()->settlements.allocateCash(other,group,selection));
+        status(404,()->settlements.allocateCash(user,group,new AllocateGroupCashRequest(foreign,0L,List.of(first.id(),second.id()))));
+        status(400,()->settlements.allocateCash(user,group,new AllocateGroupCashRequest(cash,0L,List.of(first.id(),first.id()))));
+        status(409,()->settlements.allocateCash(user,group,new AllocateGroupCashRequest(cash,1L,List.of(first.id(),second.id()))));
+        assertEquals(2,settlements.allocateCash(user,group,selection).size());
+        assertEquals(2,settlements.allocateCash(user,group,selection).size());
+        assertEquals("25.00",settlements.cashAllocationTotals(user,group).get(cash));
+        amount("130",money(bank));
+        var month=java.time.YearMonth.now(java.time.ZoneId.of("Asia/Kolkata"));
+        assertEquals("25.00",analytics.report(user,month.getYear(),month.getMonthValue()).reimbursements().received());
+        status(409,()->settlements.allocateCash(user,group,new AllocateGroupCashRequest(cash,0L,List.of(first.id(),third.id()))));
+        assertNull(settlements.getSettlement(user,group,third.id()).linkedTransactionId());
+        status(409,()->transactions.trash(user,cash,new TransactionMutationRequest(0L,UUID.randomUUID())));
+        settlements.unlinkCash(user,group,first.id());
+        assertEquals("15.00",settlements.cashAllocationTotals(user,group).get(cash));
+        assertEquals("15.00",analytics.report(user,month.getYear(),month.getMonthValue()).reimbursements().received());
+        status(409,()->transactions.trash(user,cash,new TransactionMutationRequest(0L,UUID.randomUUID())));
+        settlements.unlinkCash(user,group,second.id());
+        assertEquals("0.00",analytics.report(user,month.getYear(),month.getMonthValue()).reimbursements().received());
+        amount("130",money(bank));
+    }
+
     @Test void friendPaidSharedCostAddsOnlyOwnerShareWithoutChangingCashLedger() {
         var month=java.time.YearMonth.now(java.time.ZoneId.of("Asia/Kolkata"));
         expenses.createExpense(user,group,new CreateSharedExpenseRequest("Taxi",null,

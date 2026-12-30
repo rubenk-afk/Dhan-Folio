@@ -6,6 +6,7 @@ import com.pennypilot.dto.CreateMatchedGroupSettlementRequest;
 import com.pennypilot.dto.GroupBalanceResponse;
 import com.pennypilot.dto.GroupSettlementResponse;
 import com.pennypilot.dto.MatchGroupSettlementRequest;
+import com.pennypilot.dto.AllocateGroupCashRequest;
 
 import com.pennypilot.entity.ExpenseGroup;
 import com.pennypilot.entity.Friend;
@@ -29,6 +30,9 @@ import java.math.BigDecimal;
 import java.math.RoundingMode;
 import java.time.Instant;
 import java.util.List;
+import java.util.HashSet;
+import java.util.Map;
+import java.util.LinkedHashMap;
 import java.util.Objects;
 import java.util.UUID;
 
@@ -374,6 +378,83 @@ public class GroupSettlementService {
         settlement.setLinkedTransaction(transaction);
         entityManager.flush();
         return toResponse(settlement);
+    }
+
+    /** Allocate one already recorded cash movement across reviewed settlements in this group.
+     * User and transaction locks serialize allocations even when another group uses the same entry.
+     */
+    @Transactional
+    public List<GroupSettlementResponse> allocateCash(Long userId, Long groupId, AllocateGroupCashRequest request) {
+        if(request==null || request.transactionId()==null || request.expectedRevision()==null ||
+                request.settlementIds()==null || request.settlementIds().size()<2 ||
+                request.settlementIds().size()>100 ||
+                new HashSet<>(request.settlementIds()).size()!=request.settlementIds().size())
+            throw badRequest("Choose at least two distinct repayments to review");
+        User user=entityManager.find(User.class,userId,LockModeType.PESSIMISTIC_WRITE);
+        if(user==null)throw new ResponseStatusException(HttpStatus.UNAUTHORIZED);
+        findOwnedGroup(userId,groupId,true);
+        Transaction cash=entityManager.find(Transaction.class,request.transactionId(),LockModeType.PESSIMISTIC_WRITE);
+        if(cash==null || !cash.getUser().getId().equals(userId))
+            throw new ResponseStatusException(HttpStatus.NOT_FOUND,"Cash entry not found");
+        if(cash.getRevision()!=request.expectedRevision())throw conflict("Cash entry changed; review it again");
+        if(cash.getDeletedAt()!=null || !"MANUAL".equals(cash.getPaymentSource()) || cash.getCategory()!=null ||
+                (cash.getType()!=TransactionType.INCOME && cash.getType()!=TransactionType.EXPENSE) ||
+                cash.getNativeAmount()!=null)
+            throw conflict("Choose an active uncategorized manual ledger-currency entry");
+        var account=cash.getType()==TransactionType.INCOME?cash.getDestinationAccount():cash.getSourceAccount();
+        if(account==null || !account.getUser().getId().equals(userId) ||
+                !user.getLedgerCurrency().equals(account.getCurrency()))
+            throw conflict("Choose an entry in your ledger currency");
+        for(String table:List.of("refunds WHERE original_transaction_id=:id",
+                "shared_expenses WHERE source_transaction_id=:id",
+                "upi_captures WHERE linked_transaction_id=:id",
+                "recurring_occurrences WHERE transaction_id=:id")) {
+            Number count=(Number)entityManager.createNativeQuery("SELECT COUNT(*) FROM "+table)
+                    .setParameter("id",cash.getId()).getSingleResult();
+            if(count.longValue()>0)throw conflict("Cash entry belongs to another financial record");
+        }
+        BigDecimal already=(BigDecimal)entityManager.createNativeQuery("SELECT COALESCE(SUM(amount),0) FROM group_settlements " +
+                        "WHERE owner_id=:user AND linked_transaction_id=:cash AND voided=0")
+                .setParameter("user",userId).setParameter("cash",cash.getId()).getSingleResult();
+        Number wrongDirection=(Number)entityManager.createNativeQuery("SELECT COUNT(*) FROM group_settlements " +
+                        "WHERE owner_id=:user AND linked_transaction_id=:cash AND voided=0 AND " +
+                        (cash.getType()==TransactionType.INCOME?"to_friend_id IS NOT NULL":"from_friend_id IS NOT NULL"))
+                .setParameter("user",userId).setParameter("cash",cash.getId()).getSingleResult();
+        if(wrongDirection.longValue()>0)throw conflict("Cash entry is already allocated in the opposite direction");
+        BigDecimal requested=BigDecimal.ZERO;
+        List<GroupSettlement> selected=new java.util.ArrayList<>();
+        for(Long id:request.settlementIds()) {
+            GroupSettlement settlement=findOwnedSettlement(userId,groupId,id);
+            if(settlement.getFromFriend()==null && cash.getType()!=TransactionType.EXPENSE ||
+                    settlement.getToFriend()==null && cash.getType()!=TransactionType.INCOME ||
+                    settlement.getFromFriend()!=null && settlement.getToFriend()!=null)
+                throw conflict("Repayment direction does not match the cash entry");
+            if(settlement.getLinkedTransaction()!=null) {
+                if(!settlement.getLinkedTransaction().getId().equals(cash.getId()))
+                    throw conflict("A repayment is already matched to another entry");
+            } else requested=requested.add(settlement.getAmount());
+            selected.add(settlement);
+        }
+        if(requested.signum()==0)return selected.stream().map(this::toResponse).toList();
+        if(already.add(requested).compareTo(cash.getAmount())>0)
+            throw conflict("Repayments exceed the remaining cash entry amount");
+        for(GroupSettlement settlement:selected)settlement.setLinkedTransaction(cash);
+        entityManager.flush();
+        return selected.stream().map(this::toResponse).toList();
+    }
+
+    /** Exact owner-wide totals include archived groups, which the group list cannot expose. */
+    @Transactional(readOnly = true)
+    public Map<Long,String> cashAllocationTotals(Long userId, Long groupId) {
+        findOwnedGroup(userId,groupId,false);
+        Map<Long,String> totals=new LinkedHashMap<>();
+        @SuppressWarnings("unchecked") List<Object[]> rows=entityManager.createNativeQuery(
+                "SELECT linked_transaction_id,SUM(amount) FROM group_settlements " +
+                "WHERE owner_id=:user AND voided=0 AND linked_transaction_id IS NOT NULL " +
+                "GROUP BY linked_transaction_id ORDER BY linked_transaction_id")
+                .setParameter("user",userId).getResultList();
+        for(Object[] row:rows)totals.put(((Number)row[0]).longValue(),((BigDecimal)row[1]).toPlainString());
+        return totals;
     }
 
     @Transactional
