@@ -31,7 +31,7 @@ Light, Dark and System appearance are now available in Profile → Settings. [Fo
 
 Static Expo web hosting is prepared, with no cloud deployment performed. [Read the Amplify Hosting setup, costs and approval scope](deployment/AMPLIFY_HOSTING.md).
 
-The native ARM64 appearance preview is built separately from the prior APK. [Install or rebuild the Android preview](learning/android-preview.md).
+The current signed ARM64 preview preserves the prior APK. [Install or rebuild the Android preview](learning/android-preview.md).
 
 Open **Start Lesson 11.command** and choose **Insights → Recurring transactions and reminders**. [Follow Lesson 11 and locate the source files](learning/11-recurring-transactions-and-reminders.md).
 
@@ -116,6 +116,8 @@ Use fictional data only. The class exercise runs on loopback, uses HTTP, and ena
 The connected ledger records transfers between fictional accounts. It cannot send payments. Connected offline sync, account currencies and negative balances remain open against [the project brief](PROJECT.md). A closed or reloaded page loses unsent form data. Check activity before re-entering any transaction with an uncertain outcome. The account creation API has no request key, so the app asks you to refresh after an uncertain account creation.
 
 ## Develop and test
+
+For the current Lesson 11 preview, start **Start Lesson 11.command** with a fictional lesson database, then run `cd mobile && node tests/lesson11-smoke.cjs` in another Terminal. This repeatable local check confirms email sign-in, onboarding, an older loan correction, replay protection, balances and logout; it does not test a physical phone or bank connection. [Local handoff](learning/local-handoff.md) has the exact preview steps.
 
 The transaction smoke test below is specific to Lesson 2. Use the Auth smoke test at the top of this page for Lesson 3.
 

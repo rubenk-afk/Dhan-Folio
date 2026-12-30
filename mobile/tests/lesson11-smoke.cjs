@@ -1,0 +1,86 @@
+// Run against Start Lesson 11.command with an isolated fictional lesson database.
+// All requests stay on loopback; no real email, payment or existing ledger is used.
+const assert = require('node:assert/strict');
+const {randomUUID} = require('node:crypto');
+
+const api = 'http://127.0.0.1:8092/api/';
+const inbox = 'http://127.0.0.1:8025/api/v1/';
+const email = randomUUID() + '@example.invalid';
+const password = randomUUID() + 'Ab1!';
+let token;
+
+async function request(path, method = 'GET', body, expected = 200) {
+  const response = await fetch(api + path, {
+    method,
+    headers: {
+      'Content-Type': 'application/json',
+      'X-Folio-Client': 'web',
+      Origin: 'http://127.0.0.1:8081',
+      ...(token ? {Authorization: 'Bearer ' + token} : {}),
+    },
+    body: body === undefined ? undefined : JSON.stringify(body),
+  });
+  assert.equal(response.status, expected, path + ' HTTP ' + response.status);
+  return response.status === 204 ? null : response.json();
+}
+
+async function confirmationCode() {
+  for (let attempt = 0; attempt < 30; attempt++) {
+    const listing = await (await fetch(inbox + 'messages')).json();
+    const letter = listing.messages?.find(message =>
+      message.To.some(recipient => recipient.Address === email));
+    if (letter) {
+      const full = await (await fetch(inbox + 'message/' + letter.ID)).json();
+      const code = full.HTML.match(/letter-spacing:5px">([0-9]{6})<\/p>/)?.[1];
+      assert.ok(code, 'Fictional confirmation code was missing');
+      return code;
+    }
+    await new Promise(resolve => setTimeout(resolve, 100));
+  }
+  throw Error('Fictional confirmation email was missing from local Mailpit');
+}
+
+async function main() {
+  const page = await fetch('http://127.0.0.1:8081/');
+  assert.equal(page.status, 200, 'Lesson 11 web entry point');
+  await request('accounts', 'GET', undefined, 401);
+  await request('auth/supabase/signup', 'POST',
+    {name: 'Lesson 11 fixture', email, password}, 204);
+  const code = await confirmationCode();
+  token = (await request('auth/supabase/verify', 'POST', {email, code})).accessToken;
+  assert.ok(token, 'Verified session was missing');
+
+  await request('profile/onboarding', 'POST', {
+    preferences: {name: 'Lesson 11 fixture', reimbursementMode: 'CASH_BASED', hideBalances: false},
+    currency: 'INR', bankName: 'Fictional bank', bankBalance: '1000.00', cashBalance: '0.00',
+  });
+  const bank = (await request('accounts')).find(account => account.name === 'Fictional bank');
+  assert.ok(bank, 'Onboarding bank account was missing');
+
+  const loanId = (await request('loans', 'POST', {
+    requestId: randomUUID(), accountId: bank.id, direction: 'LENT',
+    party: 'Fictional friend', amount: '100.00',
+  })).id;
+  await request('loans/' + loanId + '/repay', 'POST',
+    {requestId: randomUUID(), accountId: bank.id, amount: '30.00'});
+  await request('loans/' + loanId + '/interest', 'POST',
+    {requestId: randomUUID(), accountId: bank.id, amount: '5.00'});
+  const eventsPath = 'loans/' + loanId + '/events';
+  const events = await request(eventsPath);
+  const older = events.find(event => event.kind === 'REPAY');
+  assert.ok(older && events.at(-1).kind === 'INTEREST', 'Repayment must precede interest');
+  const reversalPath = eventsPath + '/' + older.id + '/reverse';
+  const key = randomUUID();
+  await request(reversalPath, 'POST', {requestId: key});
+  await request(reversalPath, 'POST', {requestId: key});
+  await request(reversalPath, 'POST', {requestId: randomUUID()}, 409);
+  const finalEvents = await request(eventsPath);
+  assert.equal(finalEvents.filter(event => event.kind === 'REVERSAL').length, 1);
+  assert.equal((await request('loans')).find(loan => loan.id === loanId).exactOutstanding, '100.00');
+  assert.equal((await request('accounts')).find(account => account.id === bank.id).exactBalance, '905.00');
+  await request('auth/logout', 'POST', {}, 204);
+  await request('accounts', 'GET', undefined, 401);
+  console.log('Lesson 11 local fixture passed: email, onboarding, older loan reversal, replay, balance and logout.');
+}
+
+main().catch(error => { console.error(error.message); process.exitCode = 1; });

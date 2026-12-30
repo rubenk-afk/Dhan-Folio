@@ -1,6 +1,6 @@
 # Dhan Folio · Project brief
 
-**Stage** — Lessons 1–11 provide local finance flows, durable offline transaction creation and corrections, automatic sync, recurring schedules and due reminders. The app presents the five-tab navigation described below. Budget periods, rollover and manual forecasts are implemented locally. The native ARM64 Android preview builds successfully. SMS, notification delivery, installation, personal-share reports and the later release milestones still require work or physical device tests.
+**Stage** — The existing five-tab Expo app and Spring backend include local finance flows, offline manual transaction corrections, recurring reminders, budget rollover, reviewed reimbursements, cash and personal-share reports, guarded backup restore and loan event corrections. The signed ARM64 Android preview builds locally. The [completion matrix](learning/completion-matrix.md) records remaining product gaps and separates tested local behavior from OnePlus, hosted identity and production checks. SMS and notification delivery, installation and recovery still need physical device testing.
 **Goal** — A solo college project that doubles as a personal money tracker. No fixed deadline. Development must be free.  
 **First device** — OnePlus 11R running Android. iOS and web follow later.
 
