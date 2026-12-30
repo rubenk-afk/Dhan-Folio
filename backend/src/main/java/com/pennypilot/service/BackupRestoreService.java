@@ -45,7 +45,7 @@ public class BackupRestoreService {
             Map.entry("categories",Set.of("id","name","type","archived")),
             Map.entry("transactions",Set.of("id","type","amount","native_amount","native_currency","ledger_per_native","conversion_date","category_id","source_account_id","destination_account_id",
                     "description","merchant","note","payment_source","occurred_at","created_at","revision","deleted_at")),
-            Map.entry("refunds",Set.of("id","original_transaction_id","account_id","amount","reason","created_at")),
+            Map.entry("refunds",Set.of("id","original_transaction_id","account_id","amount","native_amount","reason","created_at")),
             Map.entry("budgets",Set.of("id","category_id","limit_amount","budget_year","budget_month","rollover_mode",
                     "period_start","period_end","planned_amount")),
             Map.entry("reconciliations",Set.of("id","account_id","before_balance","after_balance","note","created_at")),
@@ -170,7 +170,7 @@ public class BackupRestoreService {
     static void validateRestorable(JsonNode root){
         EncryptedBackupService.validate(root);
         int version=root.path("version").asInt();
-        if(version!=4 && version!=5 && version!=6 && version!=7 && version!=8)throw conflict("This older backup has incomplete duplicate or timestamp history; create a fresh backup before restoring");
+        if(version!=4 && version!=5 && version!=6 && version!=7 && version!=8 && version!=9)throw conflict("This older backup has incomplete duplicate or timestamp history; create a fresh backup before restoring");
         Set<String> rootFields=new HashSet<>(Set.of("format","version","exportedAt","profile"));
         rootFields.addAll(Set.of(SECTIONS));
         if(!rootFields.containsAll(root.propertyNames()))throw conflict("Backup has fields this restore version does not understand");
@@ -251,15 +251,28 @@ public class BackupRestoreService {
             if(deleted==null){if(source!=null)add(totals,source,accountValue.negate());if(destination!=null)add(totals,destination,accountValue);}
             transactions.put(transaction,row);
         }
-        Map<Long,BigDecimal> refunded=new HashMap<>();
+        Map<Long,BigDecimal> refunded=new HashMap<>(),nativeRefunded=new HashMap<>();
         for(JsonNode row:root.path("refunds")){
             long transaction=id(row,"original_transaction_id"),account=id(row,"account_id");
             JsonNode original=transactions.get(transaction);if(original==null || !"EXPENSE".equals(original.path("type").asText()) ||
                     original.path("deleted_at").isString() || id(original,"source_account_id")!=account)
                 throw invalid("Invalid refund original purchase");
-            if(original.hasNonNull("native_amount"))throw invalid("Foreign refunds are unsupported");
             BigDecimal value=amount(row,"amount",true);string(row,"reason",255,true);time(row,"created_at",false);
-            refunded.merge(transaction,value,BigDecimal::add);add(totals,account,value);
+            if(version>=9 && !row.has("native_amount"))throw invalid("Missing native refund amount field");
+            boolean foreign=original.hasNonNull("native_amount"),hasNative=row.hasNonNull("native_amount");
+            if(foreign!=hasNative)throw invalid("Invalid native refund snapshot");
+            BigDecimal cash=value;
+            if(foreign){
+                cash=amount(row,"native_amount",true);
+                try{
+                    BigDecimal expected=ForeignRefundMath.quote(amount(original,"amount",true),
+                            amount(original,"native_amount",true),refunded.getOrDefault(transaction,BigDecimal.ZERO),
+                            nativeRefunded.getOrDefault(transaction,BigDecimal.ZERO),cash);
+                    if(expected.compareTo(value)!=0)throw invalid("Invalid foreign refund reporting value");
+                }catch(IllegalArgumentException invalid){throw invalid("Invalid foreign refund amount");}
+                nativeRefunded.merge(transaction,cash,BigDecimal::add);
+            }
+            refunded.merge(transaction,value,BigDecimal::add);add(totals,account,cash);
         }
         for(var entry:refunded.entrySet())if(entry.getValue().compareTo(amount(transactions.get(entry.getKey()),"amount",true))>0)
             throw invalid("Refunds exceed original purchase");
@@ -656,9 +669,10 @@ public class BackupRestoreService {
                     .param("revision",row.path("revision").asLong()).param("deleted",time(row,"deleted_at",true)).update();
             transactions.put(id(row,"id"),lastId());
         }
-        for(JsonNode row:snapshot.path("refunds"))jdbc.sql("INSERT INTO refunds(user_id,original_transaction_id,account_id,amount,reason,created_at) VALUES(:user,:transaction,:account,:amount,:reason,:created)")
+        for(JsonNode row:snapshot.path("refunds"))jdbc.sql("INSERT INTO refunds(user_id,original_transaction_id,account_id,amount,native_amount,reason,created_at) VALUES(:user,:transaction,:account,:amount,:nativeAmount,:reason,:created)")
                 .param("user",user).param("transaction",mapped(transactions,id(row,"original_transaction_id")))
                 .param("account",mapped(accounts,id(row,"account_id"))).param("amount",amount(row,"amount",true))
+                .param("nativeAmount",row.hasNonNull("native_amount")?amount(row,"native_amount",true):null)
                 .param("reason",string(row,"reason",255,true)).param("created",time(row,"created_at",false)).update();
         for(JsonNode row:snapshot.path("budgets"))jdbc.sql("INSERT INTO budgets(user_id,category_id,limit_amount,budget_year,budget_month,rollover_mode,period_start,period_end,planned_amount) "+
                 "VALUES(:user,:category,:limit,:year,:month,:rollover,:start,:end,:planned)")

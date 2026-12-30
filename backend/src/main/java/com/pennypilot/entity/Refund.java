@@ -36,6 +36,11 @@ public class Refund {
     )
     private BigDecimal amount;
 
+    @Column(name = "native_amount", precision = 19, scale = 2)
+    private BigDecimal nativeAmount;
+    public BigDecimal getNativeAmount() { return nativeAmount; }
+    public void setNativeAmount(BigDecimal value) { nativeAmount = value; }
+
     @Column(length = 255)
     private String reason;
 

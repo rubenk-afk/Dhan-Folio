@@ -18,6 +18,12 @@ public class CreateRefundRequest {
     @Digits(integer = 17, fraction = 2)
     private BigDecimal amount;
 
+    @DecimalMin("0.01")
+    @Digits(integer = 17, fraction = 2)
+    private BigDecimal nativeAmount;
+    public BigDecimal getNativeAmount() { return nativeAmount; }
+    public void setNativeAmount(BigDecimal value) { nativeAmount = value; }
+
     @Size(max = 255)
     private String reason;
 

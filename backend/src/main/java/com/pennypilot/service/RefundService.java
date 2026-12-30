@@ -46,7 +46,9 @@ public class RefundService {
         return refundRepository.findByUser_IdAndOriginalTransaction_IdOrderByCreatedAtDescIdDesc(userId, transactionId)
                 .stream()
                 .map(refund -> new RefundResponse(refund.getId(), refund.getAmount(),
-                        refund.getAmount().setScale(2).toPlainString(), refund.getReason(), refund.getCreatedAt()))
+                        refund.getAmount().setScale(2).toPlainString(), refund.getNativeAmount(),
+                        refund.getNativeAmount()==null?null:refund.getNativeAmount().setScale(2).toPlainString(),
+                        refund.getReason(), refund.getCreatedAt()))
                 .toList();
     }
 
@@ -69,6 +71,10 @@ public class RefundService {
                     "Invalid refund amount"
             );
         }
+        BigDecimal requestedNative=request.getNativeAmount();
+        if(requestedNative!=null && (requestedNative.signum()<=0 || requestedNative.scale()>2 ||
+                requestedNative.precision()-requestedNative.scale()>17))
+            throw new ResponseStatusException(HttpStatus.BAD_REQUEST,"Invalid native refund amount");
 
         if (entityManager.find(com.pennypilot.entity.User.class, userId, LockModeType.PESSIMISTIC_WRITE) == null) {
             throw new ResponseStatusException(HttpStatus.UNAUTHORIZED, "User not found");
@@ -81,6 +87,8 @@ public class RefundService {
             if (existing != null) {
                 if (!existing.getOriginalTransaction().getId().equals(transactionId)
                         || existing.getAmount().compareTo(amount) != 0
+                        || (existing.getNativeAmount()==null ? request.getNativeAmount()!=null :
+                            request.getNativeAmount()==null || existing.getNativeAmount().compareTo(request.getNativeAmount())!=0)
                         || !java.util.Objects.equals(existing.getReason(), reason)) {
                     throw new ResponseStatusException(HttpStatus.CONFLICT, "Request ID already used with different details");
                 }
@@ -114,9 +122,10 @@ public class RefundService {
                     "Only expenses can be refunded"
             );
         }
-        if(original.getNativeAmount()!=null)
-            throw new ResponseStatusException(HttpStatus.CONFLICT,
-                    "Foreign-currency refunds need a separate native refund and conversion workflow");
+        boolean foreign=original.getNativeAmount()!=null;
+        if(foreign != (request.getNativeAmount()!=null))
+            throw new ResponseStatusException(HttpStatus.BAD_REQUEST,
+                    foreign?"Enter the native refund amount and reviewed reporting value":"Native amount is only for foreign expenses");
 
         // STEP 5: Calculate previous refunds
         BigDecimal alreadyRefunded =
@@ -127,6 +136,17 @@ public class RefundService {
 
         if (alreadyRefunded == null) {
             alreadyRefunded = BigDecimal.ZERO;
+        }
+        BigDecimal nativeReceived=request.getNativeAmount();
+        if(foreign){
+            BigDecimal nativeUsed=refundRepository.getTotalNativeRefunded(transactionId,userId);
+            if(nativeUsed==null)nativeUsed=BigDecimal.ZERO;
+            BigDecimal expected;
+            try{expected=ForeignRefundMath.quote(original.getAmount(),original.getNativeAmount(),
+                    alreadyRefunded,nativeUsed,nativeReceived);}
+            catch(IllegalArgumentException invalid){throw new ResponseStatusException(HttpStatus.CONFLICT,invalid.getMessage());}
+            if(amount.compareTo(expected)!=0)
+                throw new ResponseStatusException(HttpStatus.CONFLICT,"Reporting refund value changed; review again");
         }
 
         // STEP 6: Calculate remaining refundable amount
@@ -180,13 +200,16 @@ public class RefundService {
                     "Credit card refunds are not supported yet"
             );
         }
+        if(foreign && !original.getNativeCurrency().equals(account.getCurrency()))
+            throw new ResponseStatusException(HttpStatus.CONFLICT,"Original account currency changed");
 
-        if (account.getBalance().add(amount).compareTo(new BigDecimal("99999999999999999.99")) > 0) {
+        BigDecimal cashAmount=foreign?nativeReceived:amount;
+        if (account.getBalance().add(cashAmount).compareTo(new BigDecimal("99999999999999999.99")) > 0) {
             throw new ResponseStatusException(HttpStatus.CONFLICT, "Account balance limit exceeded");
         }
         // STEP 9: Credit money back to the account
         account.setBalance(
-                account.getBalance().add(amount)
+                account.getBalance().add(cashAmount)
         );
 
         // STEP 10: Create refund record
@@ -196,6 +219,7 @@ public class RefundService {
         refund.setOriginalTransaction(original);
         refund.setAccount(account);
         refund.setAmount(amount);
+        refund.setNativeAmount(nativeReceived);
         refund.setClientRequestId(requestKey);
 
 

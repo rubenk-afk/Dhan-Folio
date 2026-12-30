@@ -89,7 +89,7 @@ class ForeignCashEntryTests extends MySqlIntegrationTest {
         assertEquals(0,BigDecimal.ZERO.compareTo(analytics.getMonthlySummary(other.getId(),month.getYear(),month.getMonthValue()).getTotalExpenses()));
     }
 
-    @Test void invalidConversionsAndUnsupportedRefundOrFinancialEditCannotMoveCash(){
+    @Test void invalidConversionsAndUnreviewedRefundOrFinancialEditCannotMoveCash(){
         User owner=user(),other=user();Account usd=account(owner,"USD","10.00"),foreign=account(other,"USD","10.00");
         var bad=entry(TransactionType.EXPENSE,usd,"2.00","160.51","80.25");
         status(400,()->transactions.createTransaction(owner.getId(),bad));balance(usd,"10.00");
@@ -99,7 +99,7 @@ class ForeignCashEntryTests extends MySqlIntegrationTest {
         status(404,()->transactions.createTransaction(owner.getId(),bad));
         bad.setSourceAccountId(usd.getId());long id=transactions.createTransaction(owner.getId(),bad);balance(usd,"8.00");
         CreateRefundRequest refund=new CreateRefundRequest();refund.setAmount(new BigDecimal("1.00"));
-        status(409,()->refunds.createRefund(owner.getId(),id,refund));balance(usd,"8.00");
+        status(400,()->refunds.createRefund(owner.getId(),id,refund));balance(usd,"8.00");
         var edit=new UpdateFinancialTransactionRequest(0L,new BigDecimal("160.50"),usd.getId(),null,
                 "Changed",null,null,null);
         status(409,()->transactions.updateFinancial(owner.getId(),id,edit));balance(usd,"8.00");
@@ -118,7 +118,7 @@ class ForeignCashEntryTests extends MySqlIntegrationTest {
         assertEquals("2.00",trashed.exactNativeAmount());
         var restore=new TransactionMutationRequest(trashed.revision(),UUID.randomUUID());
         transactions.restore(owner.getId(),id,restore);transactions.restore(owner.getId(),id,restore);balance(usd,"8.00");
-        var snapshot=exports.export(owner.getId());assertEquals(8,snapshot.get("version"));
+        var snapshot=exports.export(owner.getId());assertEquals(9,snapshot.get("version"));
         BackupRestoreService.validateRestorable(json.readTree(json.writeValueAsString(snapshot)));
         @SuppressWarnings("unchecked") var rows=(List<Map<String,Object>>)snapshot.get("transactions");
         rows.getFirst().put("native_amount","3.00");
@@ -130,14 +130,18 @@ class ForeignCashEntryTests extends MySqlIntegrationTest {
         User owner=user();Account usd=account(owner,"USD","10.00");
         long entry=transactions.createTransaction(owner.getId(),
                 entry(TransactionType.EXPENSE,usd,"2.00","160.50","80.25"));
+        CreateRefundRequest receipt=new CreateRefundRequest();receipt.setAmount(new BigDecimal("80.25"));
+        receipt.setNativeAmount(new BigDecimal("1.00"));receipt.setClientRequestId(UUID.randomUUID());
+        refunds.createRefund(owner.getId(),entry,receipt);
         String phrase="fictional foreign backup phrase";
         var envelope=backups.create(owner.getId(),phrase);
         // This fixture alone is cleared to exercise the empty-ledger restore boundary.
+        jdbc.sql("DELETE FROM refunds WHERE user_id=:owner").param("owner",owner.getId()).update();
         jdbc.sql("DELETE FROM transactions WHERE user_id=:owner").param("owner",owner.getId()).update();
         jdbc.sql("DELETE FROM accounts WHERE user_id=:owner").param("owner",owner.getId()).update();
         UUID session=UUID.randomUUID();var preview=restore.preview(owner.getId(),session,phrase,envelope);
         assertTrue(preview.restoreAvailable(),preview.message());
-        assertEquals(1,preview.counts().get("transactions"));
+        assertEquals(1,preview.counts().get("transactions"));assertEquals(1,preview.counts().get("refunds"));
         var result=restore.restore(owner.getId(),session,phrase,envelope,preview.restoreToken(),"RESTORE MY EMPTY LEDGER");
         assertEquals("RESTORED",result.status());
         assertEquals("ALREADY_RESTORED",restore.restore(owner.getId(),session,phrase,envelope,
@@ -150,7 +154,38 @@ class ForeignCashEntryTests extends MySqlIntegrationTest {
         assertEquals(0,new BigDecimal("2.00").compareTo((BigDecimal)restored.get(1)));
         assertEquals("USD",restored.get(2));
         assertEquals(0,new BigDecimal("80.25").compareTo((BigDecimal)restored.get(3)));
-        assertEquals(0,new BigDecimal("8.00").compareTo((BigDecimal)restored.get(4)));
+        assertEquals(0,new BigDecimal("9.00").compareTo((BigDecimal)restored.get(4)));
+        assertEquals(0,new BigDecimal("1.00").compareTo(jdbc.sql("SELECT native_amount FROM refunds WHERE user_id=:owner")
+                .param("owner",owner.getId()).query(BigDecimal.class).single()));
         assertNotEquals(entry,transactions.getUserTransactions(owner.getId()).getFirst().getId());
+    }
+
+    @Test void foreignRefundsMoveNativeCashAndAllocateFinalReportingCentExactly(){
+        User owner=user(),other=user();Account usd=account(owner,"USD","10.00");
+        long expense=transactions.createTransaction(owner.getId(),
+                entry(TransactionType.EXPENSE,usd,"3.00","1.00","0.333333333333"));
+        balance(usd,"7.00");
+        String[] ledger={"0.33","0.34","0.33"};
+        for(int i=0;i<3;i++){
+            CreateRefundRequest receipt=new CreateRefundRequest();receipt.setAmount(new BigDecimal(ledger[i]));
+            receipt.setNativeAmount(new BigDecimal("1.00"));receipt.setClientRequestId(UUID.randomUUID());
+            long id=refunds.createRefund(owner.getId(),expense,receipt);
+            assertEquals(id,refunds.createRefund(owner.getId(),expense,receipt));
+            balance(usd,(8+i)+".00");
+            status(404,()->refunds.createRefund(other.getId(),expense,receipt));
+        }
+        assertEquals(3,refunds.getRefunds(owner.getId(),expense).size());
+        assertEquals("1.00",refunds.getRefunds(owner.getId(),expense).getFirst().exactNativeAmount());
+        CreateRefundRequest excess=new CreateRefundRequest();excess.setAmount(new BigDecimal("0.01"));
+        excess.setNativeAmount(new BigDecimal("0.01"));excess.setClientRequestId(UUID.randomUUID());
+        status(409,()->refunds.createRefund(owner.getId(),expense,excess));balance(usd,"10.00");
+        var month=LocalDate.now(zone);var report=analytics.getMonthlySummary(owner.getId(),month.getYear(),month.getMonthValue());
+        assertEquals(0,new BigDecimal("1.00").compareTo(report.getTotalRefunds()));
+        var snapshot=exports.export(owner.getId());
+        BackupRestoreService.validateRestorable(json.readTree(json.writeValueAsString(snapshot)));
+        @SuppressWarnings("unchecked") var rows=(List<Map<String,Object>>)snapshot.get("refunds");
+        rows.getFirst().put("native_amount","1.01");
+        assertThrows(ResponseStatusException.class,()->BackupRestoreService.validateRestorable(
+                json.readTree(json.writeValueAsString(snapshot))));
     }
 }

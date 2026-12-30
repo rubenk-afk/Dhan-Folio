@@ -33,6 +33,9 @@ public interface RefundRepository
             @Param("userId") Long userId
     );
 
+    @Query("SELECT SUM(r.nativeAmount) FROM Refund r WHERE r.originalTransaction.id=:transactionId AND r.user.id=:userId")
+    BigDecimal getTotalNativeRefunded(Long transactionId, Long userId);
+
     @Query("""
     SELECT SUM(r.amount)
     FROM Refund r

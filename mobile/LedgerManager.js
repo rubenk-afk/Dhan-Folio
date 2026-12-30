@@ -4,7 +4,7 @@ import {Text,TextInput,useTheme} from './ui';
 import {Button,s,} from './ui';
 import {request} from './api';
 import {randomUUID} from 'expo-crypto';
-import {remaining,reviewedAmount,refunded} from './refundReview';
+import {remaining,reviewedAmount,refunded,foreignQuote} from './refundReview';
 import {decimal} from './money';
 
 function Action({label,go,disabled}) {
@@ -106,17 +106,19 @@ export default function LedgerManager({initial,token,currency,hidden,run,busy,cl
   }
   function money(value,unit=currency){return hidden?'••••••':unit+' '+value;}
   async function openRefundReview(){
-    if(draft.nativeAmount) throw Error('Foreign refunds need a native amount and conversion review, which is not available yet.');
     const refunds=await request('transactions/'+draft.id+'/refunds',token);
     setRefundReview({refunds,amount:'',reason:'',requestId:randomUUID(),confirmed:false});
   }
   async function postReviewedRefund(){
-    const amount=reviewedAmount(refundReview.amount,draft.exactAmount,refundReview.refunds);
+    const foreign=!!draft.nativeAmount;
+    const quote=foreign?foreignQuote(refundReview.amount,draft.exactAmount,
+      draft.exactNativeAmount||draft.nativeAmount,refundReview.refunds):null;
+    const amount=foreign?quote.amount:reviewedAmount(refundReview.amount,draft.exactAmount,refundReview.refunds);
     const reason=refundReview.reason.trim();
     if(reason.length>255) throw Error('Refund reason is too long.');
-    if(!refundReview.confirmed){setRefundReview({...refundReview,confirmed:true});return;}
+    if(!refundReview.confirmed){setRefundReview({...refundReview,quote,confirmed:true});return;}
     await request('transactions/'+draft.id+'/refunds',token,
-      {amount,reason,clientRequestId:refundReview.requestId});
+      {amount,...(foreign?{nativeAmount:quote.nativeAmount}:{}),reason,clientRequestId:refundReview.requestId});
     if(refreshOffline) await refreshOffline();
     await load(false,false);
   }
@@ -128,14 +130,18 @@ export default function LedgerManager({initial,token,currency,hidden,run,busy,cl
     {draft && refundReview ? <>
       <Text style={s.title}>Review refund · {draft.description}</Text>
       <Text style={s.muted}>Original expense {money(draft.exactAmount)} · already refunded {money(refunded(refundReview.refunds))} · remaining {money(remaining(draft.exactAmount,refundReview.refunds))}</Text>
-      <Text style={s.muted}>A confirmed refund credits {accountRows.find(a=>a.id===draft.sourceAccountId)?.name||'the original account'} once. Cash reports record it when received; category budgets correct the purchase period. Confirm only after the money has actually arrived.</Text>
-      {refundReview.refunds.map(r=><Text key={r.id} style={s.muted}>{money(decimal(String(r.exactAmount||r.amount),true))} · {new Date(r.createdAt).toLocaleDateString()}{r.reason?' · '+r.reason:''}</Text>)}
-      <Field label={'Refund received · '+currency} value={refundReview.amount} max={20}
+      {!!draft.nativeAmount&&<Text style={s.muted}>Native purchase {money(draft.exactNativeAmount||draft.nativeAmount,draft.nativeCurrency)} · native remaining {money(remaining(draft.exactNativeAmount||draft.nativeAmount,refundReview.refunds.map(r=>({exactAmount:r.exactNativeAmount}))),draft.nativeCurrency)} · original manual rate {draft.ledgerPerNative} dated {draft.conversionDate}.</Text>}
+      <Text style={s.muted}>A confirmed refund credits {accountRows.find(a=>a.id===draft.sourceAccountId)?.name||'the original account'} once{draft.nativeAmount?' in its native currency':''}. The reporting value uses the original purchase valuation, with the final refund taking any rounding remainder. Cash reports record it when received; category budgets correct the purchase period. Confirm only after the money has actually arrived.</Text>
+      {refundReview.refunds.map(r=><Text key={r.id} style={s.muted}>{r.nativeAmount?money(r.exactNativeAmount,draft.nativeCurrency)+' · reporting ':''}{money(decimal(String(r.exactAmount||r.amount),true))} · {new Date(r.createdAt).toLocaleDateString()}{r.reason?' · '+r.reason:''}</Text>)}
+      {!!refundReview.quote&&refundReview.confirmed&&<Text style={s.warning}>Confirm native credit {money(refundReview.quote.nativeAmount,draft.nativeCurrency)} · reporting refund {money(refundReview.quote.amount)} · native remaining {money(refundReview.quote.remainingNative,draft.nativeCurrency)} · reporting remaining {money(refundReview.quote.remainingLedger)}.</Text>}
+      <Field label={'Refund received · '+(draft.nativeCurrency||currency)} value={refundReview.amount} max={20}
         change={amount=>setRefundReview({...refundReview,amount,confirmed:false})}/>
       <Field label="Reason (optional)" value={refundReview.reason} max={255}
         change={reason=>setRefundReview({...refundReview,reason,confirmed:false})}/>
       <Action label={refundReview.confirmed?'Confirm refund received and credit account':'Review refund amount'}
-        disabled={busy||remaining(draft.exactAmount,refundReview.refunds)==='0.00'}
+        disabled={busy||(draft.nativeAmount?
+          remaining(draft.exactNativeAmount||draft.nativeAmount,refundReview.refunds.map(r=>({exactAmount:r.exactNativeAmount}))):
+          remaining(draft.exactAmount,refundReview.refunds))==='0.00'}
         go={()=>run(postReviewedRefund)}/>
       <Action label="Cancel refund review" disabled={busy} go={()=>setRefundReview(null)}/>
     </> : draft && trashView ? <>
@@ -179,7 +185,7 @@ export default function LedgerManager({initial,token,currency,hidden,run,busy,cl
             const latest=await request('transactions/'+draft.id,token);setDraft({...latest,originalSourceId:latest.sourceAccountId,originalDestinationId:latest.destinationAccountId});
           })}/>}</>}
         <Action label="Save changes" disabled={busy} go={()=>run(save)}/>
-        {!accounts && draft.type==='EXPENSE' && draft.paymentSource==='MANUAL' && !draft.nativeAmount &&
+        {!accounts && draft.type==='EXPENSE' && draft.paymentSource==='MANUAL' &&
           <Action label="Review a received refund" disabled={busy} go={()=>run(openRefundReview)}/>}
         {!accounts&&<Action label={trashConfirm?'Confirm move to trash':'Move to trash'} disabled={busy} go={()=>{
           if(!trashConfirm){setTrashConfirm(true);return;}

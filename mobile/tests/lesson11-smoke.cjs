@@ -92,9 +92,26 @@ async function main() {
   assert.equal((await request('accounts')).find(account => account.id === bank.id).exactBalance, '892.50');
   const repeated = await request('statements/review', 'POST', {accountId: bank.id, rows: mapped});
   assert.equal(repeated.rows[0].status, 'ALREADY_POSTED');
+
+  const usd = (await request('accounts', 'POST',
+    {name: 'Fictional USD', type: 'BANK', currency: 'USD', initialBalance: '10.00'}, 201)).id;
+  const foreignExpense = (await request('transactions', 'POST', {
+    type: 'EXPENSE', amount: '1.00', nativeAmount: '3.00', ledgerPerNative: '0.333333333333',
+    conversionDate: date, occurredAt: new Date().toISOString(), paymentSource: 'MANUAL',
+    description: 'Fictional foreign purchase', sourceAccountId: usd, clientRequestId: randomUUID(),
+  }, 201)).id;
+  for (const reportingAmount of ['0.33', '0.34', '0.33']) {
+    const body = {amount: reportingAmount, nativeAmount: '1.00',
+      reason: 'Fictional receipt', clientRequestId: randomUUID()};
+    const path = 'transactions/' + foreignExpense + '/refunds';
+    await request(path, 'POST', body, 201);
+    await request(path, 'POST', body, 201);
+  }
+  assert.equal((await request('accounts')).find(account => account.id === usd).exactBalance, '10.00');
+  assert.equal((await request('transactions/' + foreignExpense + '/refunds')).length, 3);
   await request('auth/logout', 'POST', {}, 204);
   await request('accounts', 'GET', undefined, 401);
-  console.log('Lesson 11 local fixture passed: email, onboarding, loan reversal, mapped statement preview/post/replay and logout.');
+  console.log('Lesson 11 local fixture passed: email, onboarding, loan reversal, mapped statement and foreign refund replay.');
 }
 
 main().catch(error => { console.error(error.message); process.exitCode = 1; });

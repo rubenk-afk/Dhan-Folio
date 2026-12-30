@@ -26,4 +26,20 @@ function reviewedAmount(input,original,refunds) {
   return amount;
 }
 
-module.exports={remaining,reviewedAmount,refunded};
+function foreignQuote(input,originalLedger,originalNative,refunds){
+  const nativeAmount=decimal(String(input||''));
+  if(!nativeAmount)throw Error('Enter a positive native refund amount with up to two decimals.');
+  const totalNative=cents(originalNative),totalLedger=cents(originalLedger);
+  const usedNative=refunds.reduce((sum,row)=>sum+cents(row.exactNativeAmount||row.nativeAmount),0n);
+  const usedLedger=refunds.reduce((sum,row)=>sum+cents(row.exactAmount||row.amount),0n);
+  const nextNative=usedNative+cents(nativeAmount);
+  if(nextNative>totalNative)throw Error('Refund exceeds the remaining native expense amount.');
+  const cumulative=nextNative===totalNative?totalLedger:(totalLedger*nextNative+totalNative/2n)/totalNative;
+  const ledger=cumulative-usedLedger;
+  if(ledger<=0n || ledger>totalLedger-usedLedger)
+    throw Error('This native refund is too small for a reporting value. Combine it with a later receipt.');
+  return {nativeAmount,amount:display(ledger),remainingNative:display(totalNative-nextNative),
+    remainingLedger:display(totalLedger-cumulative)};
+}
+
+module.exports={remaining,reviewedAmount,refunded,foreignQuote};

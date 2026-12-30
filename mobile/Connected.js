@@ -515,7 +515,7 @@ export default function Connected({practice}) {
           (selectedEntryAccount?.currency||currency))} value={form.value} placeholder="0.00" editable={editable}
           keyboardType="decimal-pad" maxLength={20} onChangeText={value=>update({value})}/>
         {foreignEntry && <>
-          <Text style={s.muted}>Foreign entries save online with an exact manual conversion snapshot. Reports and category budgets use the ledger amount; the account changes by the native amount. Foreign refunds and financial edits need a separate correction workflow.</Text>
+          <Text style={s.muted}>Foreign entries save online with an exact manual conversion snapshot. Reports and category budgets use the ledger amount; the account changes by the native amount. Reviewed received refunds credit native cash and allocate the original reporting value. Foreign financial edits still require trash and a new entry.</Text>
           <Field label={'Ledger amount · '+currency} value={form.ledgerValue} placeholder="0.00" editable={editable}
             keyboardType="decimal-pad" maxLength={20} onChangeText={ledgerValue=>update({ledgerValue})}/>
           <Field label={currency+' per 1 foreign unit'} value={form.ledgerPerNative} placeholder="0.00" editable={editable}
