@@ -198,6 +198,65 @@ class FinancialIntegrityTests extends MySqlIntegrationTest {
         amount("51",money(bank));
     }
 
+    @Test void partialCashReceiptsRecordGroupRepaymentsAtomicallyAcrossMonths() {
+        var month=java.time.YearMonth.now(java.time.ZoneId.of("Asia/Kolkata"));
+        var previous=month.minusMonths(1);
+        tx.executeWithoutResult(s->em.find(Account.class,bank).setBalance(new BigDecimal("1000")));
+        var purchase=payment(TransactionType.EXPENSE,"60",bank,null);
+        purchase.setOccurredAt(previous.atDay(12).atTime(12,0)
+                .atZone(java.time.ZoneId.of("Asia/Kolkata")).toInstant());
+        Long purchaseId=transactions.createTransaction(user,purchase);
+        expenses.createExpense(user,group,new CreateSharedExpenseRequest("Shared lunch",null,
+                new BigDecimal("60"),null,purchaseId,purchase.getOccurredAt(),SharedSplitMode.EXACT,
+                List.of(new SharedExpenseParticipantRequest(null,new BigDecimal("20")),
+                        new SharedExpenseParticipantRequest(friend,new BigDecimal("40")))));
+        Long firstCash=transactions.createTransaction(user,payment(TransactionType.INCOME,"15",null,bank));
+        Long secondCash=transactions.createTransaction(user,payment(TransactionType.INCOME,"25",null,bank));
+        var firstRequest=new CreateMatchedGroupSettlementRequest(settlement(UUID.randomUUID(),"15",null),
+                new MatchGroupSettlementRequest(firstCash,0L));
+        var first=settlements.createFromCashEntry(user,group,firstRequest);
+        assertEquals(firstCash,first.linkedTransactionId());
+        assertEquals(first.id(),settlements.createFromCashEntry(user,group,firstRequest).id());
+        var second=settlements.createFromCashEntry(user,group,new CreateMatchedGroupSettlementRequest(
+                settlement(UUID.randomUUID(),"25",null),new MatchGroupSettlementRequest(secondCash,0L)));
+        assertEquals(secondCash,second.linkedTransactionId());
+        assertEquals(2,settlements.getSettlements(user,group).size());
+        amount("980",money(bank));
+        assertEquals("20.00",analytics.report(user,previous.getYear(),previous.getMonthValue()).personalCost().net());
+        var receiptReport=analytics.report(user,month.getYear(),month.getMonthValue());
+        assertEquals("40.00",receiptReport.income());
+        assertEquals("40.00",receiptReport.reimbursements().received());
+        assertEquals("0.00",receiptReport.personalCost().net());
+        status(409,()->transactions.trash(user,firstCash,new TransactionMutationRequest(0L,UUID.randomUUID())));
+        status(409,()->settlements.voidSettlement(user,group,first.id()));
+        settlements.unlinkCash(user,group,first.id());
+        assertEquals("0.00",analytics.report(user,month.getYear(),month.getMonthValue()).personalCost().net());
+        assertEquals("25.00",analytics.report(user,month.getYear(),month.getMonthValue()).reimbursements().received());
+        amount("980",money(bank));
+    }
+
+    @Test void invalidPartialCashMatchRollsBackSettlementAndBlocksCrossUserAndDuplicate() {
+        shared("100");
+        Long cash=transactions.createTransaction(user,payment(TransactionType.INCOME,"15",null,bank));
+        var wrong=new CreateMatchedGroupSettlementRequest(settlement(UUID.randomUUID(),"16",null),
+                new MatchGroupSettlementRequest(cash,0L));
+        status(409,()->settlements.createFromCashEntry(user,group,wrong));
+        assertTrue(settlements.getSettlements(user,group).isEmpty());
+        assertEquals("50.00",balances.getGroupBalances(user,group).suggestedPayments().getFirst().getExactAmount());
+        var request=new CreateMatchedGroupSettlementRequest(settlement(UUID.randomUUID(),"15",null),
+                new MatchGroupSettlementRequest(cash,0L));
+        status(404,()->settlements.createFromCashEntry(other,group,request));
+        var recorded=settlements.createFromCashEntry(user,group,request);
+        var metadata=new UpdateTransactionRequest();metadata.setDescription("Reviewed partial cash entry");
+        transactions.updateTransaction(user,cash,metadata);
+        assertEquals(recorded.id(),settlements.createFromCashEntry(user,group,request).id());
+        status(409,()->settlements.createFromCashEntry(user,group,new CreateMatchedGroupSettlementRequest(
+                settlement(UUID.randomUUID(),"15",null),new MatchGroupSettlementRequest(cash,0L))));
+        assertEquals(1,settlements.getSettlements(user,group).size());
+        assertEquals(cash,recorded.linkedTransactionId());
+        amount("115",money(bank));
+    }
+
     @Test void cashMatchingRejectsStaleForeignWrongAmountAndDuplicateEntries() {
         expenses.createExpense(user,group,new CreateSharedExpenseRequest("Two repayments",null,
                 new BigDecimal("40"),null,null,null,SharedSplitMode.EQUAL,

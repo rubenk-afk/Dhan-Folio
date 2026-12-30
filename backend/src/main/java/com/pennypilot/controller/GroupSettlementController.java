@@ -1,6 +1,7 @@
 package com.pennypilot.controller;
 
 import com.pennypilot.dto.CreateGroupSettlementRequest;
+import com.pennypilot.dto.CreateMatchedGroupSettlementRequest;
 import com.pennypilot.dto.GroupSettlementResponse;
 import com.pennypilot.dto.MatchGroupSettlementRequest;
 import com.pennypilot.service.GroupSettlementService;
@@ -47,6 +48,17 @@ public class GroupSettlementController {
         return ResponseEntity
                 .status(HttpStatus.CREATED)
                 .body(response);
+    }
+
+    // GET ALL SETTLEMENTS
+
+    @PostMapping("/from-cash-entry")
+    public ResponseEntity<GroupSettlementResponse> createFromCashEntry(
+            @PathVariable Long groupId,
+            @Valid @RequestBody CreateMatchedGroupSettlementRequest request,
+            Authentication authentication) {
+        return ResponseEntity.status(HttpStatus.CREATED).body(settlementService.createFromCashEntry(
+                (Long)authentication.getPrincipal(),groupId,request));
     }
 
     // GET ALL SETTLEMENTS

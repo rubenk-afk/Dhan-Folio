@@ -285,6 +285,21 @@ class BackupValidationTests {
         var categorized=matchedCashHistory();rows(categorized,"transactions").get(1).put("category_id",2);
         assertThrows(ResponseStatusException.class,()->restorable(categorized));
     }
+    @Test void partialCashHistoryRestoresAsDistinctExactMatches(){
+        var data=matchedCashHistory();String when="2026-12-29T00:00:00Z";
+        rows(data,"accounts").get(0).put("balance","97.00");
+        rows(data,"transactions").add(new LinkedHashMap<>(Map.of("id",19,"type","INCOME","amount","3.00",
+                "destination_account_id",1,"payment_source","MANUAL","revision",0,
+                "occurred_at",when,"created_at",when)));
+        rows(data,"groupSettlements").add(new LinkedHashMap<>(Map.of("id",20,"group_id",12,
+                "from_friend_id",11,"amount","3.00","linked_transaction_id",19,
+                "settled_at",when,"voided",false,"created_at",when)));
+        assertDoesNotThrow(()->restorable(data));
+        var duplicate=copy(data);rows(duplicate,"groupSettlements").get(1).put("linked_transaction_id",18);
+        assertThrows(ResponseStatusException.class,()->restorable(duplicate));
+        var overpaid=copy(data);rows(overpaid,"groupSettlements").get(1).put("amount","7.00");
+        assertThrows(ResponseStatusException.class,()->restorable(overpaid));
+    }
     private Map<String,Object> upiHistory(){
         var data=core();rows(data,"accounts").get(0).put("balance","85.00");
         rows(data,"transactions").add(new LinkedHashMap<>(Map.of("id",21,"type","EXPENSE","amount","5.00",

@@ -2,6 +2,7 @@
 package com.pennypilot.service;
 
 import com.pennypilot.dto.CreateGroupSettlementRequest;
+import com.pennypilot.dto.CreateMatchedGroupSettlementRequest;
 import com.pennypilot.dto.GroupBalanceResponse;
 import com.pennypilot.dto.GroupSettlementResponse;
 import com.pennypilot.dto.MatchGroupSettlementRequest;
@@ -247,6 +248,22 @@ public class GroupSettlementService {
     // 7. GET ALL SETTLEMENTS
     // ==========================================
 
+    /** Record an already completed partial repayment and classify its existing cash entry atomically. */
+    @Transactional
+    public GroupSettlementResponse createFromCashEntry(Long userId,Long groupId,
+                                                        CreateMatchedGroupSettlementRequest request) {
+        if(request==null || request.settlement()==null || request.cashEntry()==null)
+            throw badRequest("Review the group repayment and cash entry");
+        if(entityManager.find(User.class,userId,LockModeType.PESSIMISTIC_WRITE)==null)
+            throw new ResponseStatusException(HttpStatus.UNAUTHORIZED);
+        GroupSettlementResponse recorded=createSettlement(userId,groupId,request.settlement());
+        return matchCash(userId,groupId,recorded.id(),request.cashEntry());
+    }
+
+    // ==========================================
+    // 7. GET ALL SETTLEMENTS
+    // ==========================================
+
     @Transactional(readOnly = true)
     public List<GroupSettlementResponse> getSettlements(
             Long userId,
@@ -330,11 +347,11 @@ public class GroupSettlementService {
         Transaction transaction=entityManager.find(Transaction.class,request.transactionId(),LockModeType.PESSIMISTIC_WRITE);
         if(transaction==null || !transaction.getUser().getId().equals(userId))
             throw new ResponseStatusException(HttpStatus.NOT_FOUND,"Cash entry not found");
-        if(transaction.getRevision()!=request.expectedRevision())throw conflict("Cash entry changed; review it again");
         if(settlement.getLinkedTransaction()!=null) {
             if(settlement.getLinkedTransaction().getId().equals(transaction.getId()))return toResponse(settlement);
             throw conflict("Repayment is already matched to another cash entry");
         }
+        if(transaction.getRevision()!=request.expectedRevision())throw conflict("Cash entry changed; review it again");
         TransactionType required=settlement.getToFriend()==null?TransactionType.INCOME:
                 settlement.getFromFriend()==null?TransactionType.EXPENSE:null;
         if(required==null)throw conflict("A repayment between two friends cannot use your account entry");

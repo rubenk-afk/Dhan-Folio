@@ -4,6 +4,7 @@ import {Text,TextInput,useTheme} from './ui';
 import {randomUUID} from 'expo-crypto';
 import {Button,s,} from './ui';
 import {decimal} from './money';
+import {cashCandidates} from './reimbursementCash';
 import {request} from './api';
 
 const owner={id:null,name:'You'};
@@ -80,17 +81,38 @@ export default function GroupBook({token,currency,hidden,run,busy,close,backLabe
   }
   async function startCashMatch(payment){
     if(hidden) throw Error('Show amounts on the dashboard before reviewing a cash match.');
-    const entries=await call('transactions');
-    const required=payment.toFriendId===null?'INCOME':payment.fromFriendId===null?'EXPENSE':null;
-    setForm({kind:'cashMatch',payment,selected:null,reviewed:false,
-      entries:required?entries.filter(t=>t.type===required && t.exactAmount===payment.exactAmount &&
-        !t.categoryId && t.paymentSource==='MANUAL'):[]});
+    const [entries,accounts]=await Promise.all([call('transactions'),call('accounts')]);
+    setForm({kind:'cashMatch',payment,selected:null,reviewed:false,accounts,
+      entries:cashCandidates(entries,accounts,payment,currency,false,
+        book.settlements.map(s=>s.linkedTransactionId).filter(Boolean))});
+  }
+  async function startPartialCashMatch(payment){
+    if(hidden) throw Error('Show amounts on the dashboard before reviewing a cash match.');
+    const [entries,accounts]=await Promise.all([call('transactions'),call('accounts')]);
+    setForm({kind:'partialCashMatch',payment,selected:null,reviewed:false,key:randomUUID(),accounts,
+      entries:cashCandidates(entries,accounts,payment,currency,true,
+        book.settlements.map(s=>s.linkedTransactionId).filter(Boolean))});
   }
   async function saveCashMatch(){
     const entry=form.entries.find(t=>t.id===form.selected);
     if(!entry || !form.reviewed)throw Error('Review and confirm the exact cash entry first.');
     await call(book.path+'/settlements/'+form.payment.id+'/cash-match',
       {transactionId:entry.id,expectedRevision:entry.revision});
+    await open(book.group);
+  }
+  async function savePartialCashMatch(){
+    const entry=form.entries.find(t=>t.id===form.selected);
+    if(!entry || !form.reviewed)throw Error('Review and confirm the cash entry first.');
+    const friendFor=key=>{
+      const person=book.balance.balances.find(p=>p.participantKey===key);
+      if(!person)throw Error('Group balances changed. Refresh before recording this repayment.');
+      return person.friendId;
+    };
+    await call(book.path+'/settlements/from-cash-entry',{
+      settlement:{clientRequestId:form.key,fromFriendId:friendFor(form.payment.fromParticipantKey),
+        toFriendId:friendFor(form.payment.toParticipantKey),amount:entry.exactAmount},
+      cashEntry:{transactionId:entry.id,expectedRevision:entry.revision}
+    });
     await open(book.group);
   }
   async function changeName(path){
@@ -136,10 +158,25 @@ export default function GroupBook({token,currency,hidden,run,busy,close,backLabe
       {!form.entries.length && <Text style={s.muted}>No matching uncategorized manual entry. Record one in Activity, then return to this group.</Text>}
       {form.entries.map(t=><View key={t.id} style={s.item}>{action((form.selected===t.id?'✓ ':'')+
         (t.description||t.type)+' · #'+t.id+' · '+money(t.exactAmount),()=>edit({selected:t.id,reviewed:false}))}
-        <Text style={s.muted}>{t.type} · {new Date(t.occurredAt).toLocaleDateString('en-IN')} · account #{t.sourceId||t.destinationId}</Text></View>)}
+        <Text style={s.muted}>{t.type} · {new Date(t.occurredAt).toLocaleDateString('en-IN')} · {form.accounts.find(a=>a.id===(t.sourceAccountId||t.destinationAccountId))?.name||'Account unavailable'}</Text></View>)}
       {chosen && <><Text style={s.muted}>Review: {chosen.type} {money(chosen.exactAmount)} on {new Date(chosen.occurredAt).toLocaleDateString('en-IN')}. The cash entry may be in a different month than the group repayment.</Text>
         {action(form.reviewed?'✓ I checked this cash entry':'I checked this cash entry',()=>edit({reviewed:!form.reviewed}))}
         {action('Confirm match',()=>run(saveCashMatch),!form.reviewed)}</>}
+    </View>;
+  }
+  if(form?.kind==='partialCashMatch') {
+    const chosen=form.entries.find(t=>t.id===form.selected);
+    return <View>{action('Back to group',()=>setForm(null))}
+      <Text style={s.heading}>Record a partial cash repayment</Text>
+      <Text style={s.title}>{form.payment.fromName} → {form.payment.toName} · up to {money(form.payment.exactAmount)}</Text>
+      <Text style={s.muted}>Select one uncategorized manual entry for money already received or paid. Its exact amount becomes the partial group repayment. Confirming links that entry without another account movement; it does not send money.</Text>
+      {!form.entries.length && <Text style={s.muted}>No eligible cash entry. Record one in Activity, then refresh this group.</Text>}
+      {form.entries.map(t=><View key={t.id} style={s.item}>{action((form.selected===t.id?'✓ ':'')+
+        (t.description||t.type)+' · #'+t.id+' · '+money(t.exactAmount),()=>edit({selected:t.id,reviewed:false,key:randomUUID()}))}
+        <Text style={s.muted}>{t.type} · {new Date(t.occurredAt).toLocaleDateString('en-IN')} · {form.accounts.find(a=>a.id===(t.sourceAccountId||t.destinationAccountId))?.name||'Account unavailable'}</Text></View>)}
+      {chosen && <><Text style={s.muted}>Review: {chosen.type} {money(chosen.exactAmount)} {chosen.type==='INCOME'?'from':'to'} {chosen.type==='INCOME'?form.payment.fromName:form.payment.toName}. The group repayment and cash link save together. A cash entry in another month stays in its original cash-flow month.</Text>
+        {action(form.reviewed?'✓ I checked this cash entry':'I checked this cash entry',()=>edit({reviewed:!form.reviewed}))}
+        {action('Confirm partial repayment and cash match',()=>run(savePartialCashMatch),!form.reviewed)}</>}
     </View>;
   }
   return <View>{action('All groups',()=>run(home))}<Text style={s.heading}>{book.group.name}</Text>
@@ -155,7 +192,11 @@ export default function GroupBook({token,currency,hidden,run,busy,close,backLabe
     <Text style={s.section}>Balances</Text><Text style={s.muted}>Positive means owed to the person. Negative means they owe the group.</Text>
     {book.balance.balances.map(b=><Text key={b.participantKey} style={s.title}>{b.name} · {money(b.exactNet)}</Text>)}
     {!book.balance.suggestedPayments.length && <Text style={s.muted}>No repayments outstanding.</Text>}
-    {book.balance.suggestedPayments.map(p=><View key={p.fromParticipantKey+p.toParticipantKey}>{action('Record '+p.fromName+' → '+p.toName+' · '+money(p.exactAmount),()=>setForm({kind:'settle',payment:p,amount:p.exactAmount,key:randomUUID()}))}</View>)}
+    {book.balance.suggestedPayments.map(p=><View key={p.fromParticipantKey+p.toParticipantKey}>
+      {action('Record '+p.fromName+' → '+p.toName+' · '+money(p.exactAmount),()=>setForm({kind:'settle',payment:p,amount:p.exactAmount,key:randomUUID()}))}
+      {hidden?<Text style={s.muted}>Show amounts to review a cash match.</Text>:
+        action('Record from an existing partial cash entry',()=>run(()=>startPartialCashMatch(p)))}
+    </View>)}
     <Text style={s.section}>Bills</Text>{book.expenses.map(e=><View key={e.id} style={s.item}>
       <Text style={s.title}>{e.title} · {money(e.exactAmount)}{e.voided?' · Voided':''}</Text>
       <Text style={s.muted}>Paid by {e.paidByName} · {modes[e.splitMode]}{e.sourceTransactionId?' · Linked expense #'+e.sourceTransactionId:''}</Text>

@@ -1,5 +1,9 @@
 # Dhan Folio · Lesson 11
 
+[Start with the local preview handoff](learning/local-handoff.md). Use fictional data; device and hosted checks are still pending.
+
+[Partial group repayment from recorded cash](learning/21-partial-reimbursement-cash.md) explains the latest shared-expense workflow.
+
 [Reviewed statement row posting](learning/statement-import.md) explains server review, row selection, duplicate protection and atomic posting.
 
 [Local account deletion and privacy review](learning/account-deletion.md) explains the read-only impact preview, confirmation, local erasure and limits.

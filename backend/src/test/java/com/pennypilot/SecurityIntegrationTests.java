@@ -418,6 +418,16 @@ class SecurityIntegrationTests extends MySqlIntegrationTest {
         long cashId=body(cash).get("id").asLong();
         jdbc.sql("UPDATE group_settlements SET linked_transaction_id=:transaction WHERE owner_id=:user AND group_id=:group")
                 .param("transaction",cashId).param("user",user).param("group",group).update();
+        var secondCash=call("POST","/api/transactions",bearer(token),json.writeValueAsString(Map.of(
+                "type","INCOME","amount","2.00","destinationAccountId",account,
+                "description","Fictional second partial repayment")));
+        assertEquals(201,secondCash.statusCode(),secondCash.body());
+        long secondCashId=body(secondCash).get("id").asLong();
+        var secondMatch=call("POST","/api/groups/"+group+"/settlements/from-cash-entry",bearer(token),
+                json.writeValueAsString(Map.of("settlement",Map.of(
+                                "clientRequestId",UUID.randomUUID().toString(),"fromFriendId",friend,"amount","2.00"),
+                        "cashEntry",Map.of("transactionId",secondCashId,"expectedRevision",0))));
+        assertEquals(201,secondMatch.statusCode(),secondMatch.body());
         var image=new java.io.ByteArrayOutputStream();
         javax.imageio.ImageIO.write(new java.awt.image.BufferedImage(1,1,java.awt.image.BufferedImage.TYPE_INT_RGB),"png",image);
         jdbc.sql("INSERT INTO receipt_attachments(shared_expense_id,media_type,image) VALUES(:expense,'image/png',:image)")
@@ -451,16 +461,16 @@ class SecurityIntegrationTests extends MySqlIntegrationTest {
                 .param("expense",newExpense).param("friend",newFriend).param("key","FRIEND:"+newFriend).query(Integer.class).single());
         assertEquals(1,jdbc.sql("SELECT COUNT(*) FROM receipt_attachments WHERE shared_expense_id=:expense")
                 .param("expense",newExpense).query(Integer.class).single());
-        assertEquals(1,jdbc.sql("SELECT COUNT(*) FROM group_settlements s JOIN transactions t ON t.id=s.linked_transaction_id " +
+        assertEquals(2,jdbc.sql("SELECT COUNT(*) FROM group_settlements s JOIN transactions t ON t.id=s.linked_transaction_id " +
                 "WHERE s.owner_id=:user AND t.user_id=:user AND s.group_id=:group AND s.amount=t.amount")
                 .param("user",user).param("group",newGroup).query(Integer.class).single());
-        assertEquals(0,new java.math.BigDecimal("103.00").compareTo(jdbc.sql("SELECT balance FROM accounts WHERE id=:account")
+        assertEquals(0,new java.math.BigDecimal("105.00").compareTo(jdbc.sql("SELECT balance FROM accounts WHERE id=:account")
                 .param("account",jdbc.sql("SELECT id FROM accounts WHERE user_id=:user")
                         .param("user",user).query(Long.class).single()).query(java.math.BigDecimal.class).single()));
         JsonNode balances=body(call("GET","/api/groups/"+newGroup+"/balances",bearer(token),null));
         assertEquals(0,new java.math.BigDecimal("10.00").compareTo(new java.math.BigDecimal(balances.get("totalExpenses").asText())));
         boolean found=false;for(JsonNode item:balances.get("balances"))if(item.get("friendId")!=null && item.get("friendId").asLong()==newFriend){
-            assertEquals(0,new java.math.BigDecimal("-5.00").compareTo(new java.math.BigDecimal(item.get("netBalance").asText())));found=true;}
+            assertEquals(0,new java.math.BigDecimal("-3.00").compareTo(new java.math.BigDecimal(item.get("netBalance").asText())));found=true;}
         assertTrue(found);
         assertEquals("ALREADY_RESTORED",body(call("POST","/api/privacy/backup/restore",bearer(token),restoreInput)).get("status").asText());
     }
