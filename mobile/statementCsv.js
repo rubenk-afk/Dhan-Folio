@@ -52,10 +52,17 @@ function parse(text,mapping){
   const rows=columns(text,mapping);
   return rows.map((r,i)=>{
     if(r.length!==4)throw Error('Row '+(i+2)+' must have four columns.');
-    const [date,description,debit,credit]=r.map(v=>v.trim());
+    const [rawDate,description,debit,credit]=r.map(v=>v.trim());
+    const format=mapping?.dateFormat??'YYYY-MM-DD';
+    let date=rawDate;
+    if(format==='DD/MM/YYYY'){
+      const match=/^(\d{2})\/(\d{2})\/(\d{4})$/.exec(rawDate);
+      if(!match)throw Error('Invalid date on row '+(i+2)+'. Expected DD/MM/YYYY.');
+      date=match[3]+'-'+match[2]+'-'+match[1];
+    }else if(format!=='YYYY-MM-DD')throw Error('Select a supported date format.');
     const d=new Date(date+'T00:00:00Z');
-    if(!/^\d{4}-\d{2}-\d{2}$/.test(date) || !Number.isFinite(+d) || d.toISOString().slice(0,10)!==date)
-      throw Error('Invalid date on row '+(i+2)+'.');
+    if(!/^\d{4}-\d{2}-\d{2}$/.test(date) || date.startsWith('0000-') || !Number.isFinite(+d) || d.toISOString().slice(0,10)!==date)
+      throw Error('Invalid date on row '+(i+2)+'. Check the calendar date and '+format+' format.');
     if(!description || description.length>255)throw Error('Invalid description on row '+(i+2)+'.');
     if(Boolean(debit)===Boolean(credit))throw Error('Enter either debit or credit on row '+(i+2)+'.');
     const cents=exact(debit||credit);if(cents==='0')throw Error('Zero amount on row '+(i+2)+'.');

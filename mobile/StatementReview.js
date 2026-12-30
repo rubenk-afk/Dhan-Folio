@@ -92,7 +92,7 @@ export default function StatementReview({token,run,busy,close,hidden}){
     <Text style={s.muted}>Show amounts on the dashboard before comparing or exporting financial data.</Text></View>;
   return <View>{action('Back to Profile',close)}
     <Text style={s.heading}>Compare statement CSV</Text>
-    <Text style={s.muted}>Choose a UTF-8 CSV file up to 1 MB or paste up to 500 statement rows. Review which columns mean date, description, debit and credit before comparing. Dates use YYYY-MM-DD and amounts use two decimal places. Comparing is read-only. Only selected unmatched rows post after explicit confirmation.</Text>
+    <Text style={s.muted}>Choose a UTF-8 CSV file up to 1 MB or paste up to 500 statement rows. Review which columns mean date, description, debit and credit before comparing. Choose YYYY-MM-DD or DD/MM/YYYY for the whole file. Amounts use two decimal places. Comparing is read-only. Only selected unmatched rows post after explicit confirmation.</Text>
     <Text style={s.field}>Account</Text>
     {accounts.map(a=><View key={a.id}>{action((a.id===account?'✓ ':'')+a.name+' · '+a.currency+' · '+a.balance,()=>{setAccount(a.id);clearReview();setMappedPreview(null);setBalanceReview(null);})}</View>)}
     <Text style={s.field}>Statement CSV</Text>
@@ -104,6 +104,10 @@ export default function StatementReview({token,run,busy,close,hidden}){
     {columns&&<View style={s.item}>
       <Text style={s.title}>Map {columns.count} row(s) · {accounts.find(a=>a.id===account)?.name||'choose an account'}</Text>
       <Text style={s.muted}>Choose each column explicitly. Debit is money leaving this account; credit is money entering it. Extra columns are ignored only after your review.</Text>
+      <Text style={s.field}>Date format · choose the format printed on your statement</Text>
+      {['YYYY-MM-DD','DD/MM/YYYY'].map(format=><View key={format}>{action(
+        ((mapping?.dateFormat??'YYYY-MM-DD')===format?'✓ ':'')+format+(format==='DD/MM/YYYY'?' · 31/12/2026':' · 2026-12-31'),
+        ()=>{setMapping(previous=>({...previous,dateFormat:format}));setMappedPreview(null);clearReview();})}</View>)}
       {['date','description','debit','credit'].map(role=><View key={role} style={s.item}>
         <Text style={s.field}>{role.toUpperCase()} · {mapping?.[role]==null?'choose a column':columns.headers[mapping[role]]+' (#'+(mapping[role]+1)+')'}</Text>
         {columns.headers.map((name,index)=><View key={index}>{action((mapping?.[role]===index?'✓ ':'')+'Column '+(index+1)+' · '+name,
@@ -112,7 +116,7 @@ export default function StatementReview({token,run,busy,close,hidden}){
       {action('Preview mapped rows',()=>run(previewMapping))}
     </View>}
     {mappedPreview&&<View style={s.item}>
-      <Text style={s.title}>Review mapped amounts before server comparison</Text>
+      <Text style={s.title}>Review dates and amounts · dates shown as YYYY-MM-DD</Text>
       {mappedPreview.rows.slice(0,3).map((row,index)=><Text key={index} style={s.muted}>
         {row.date} · {row.description} · {row.debit?'debit '+row.debit:'credit '+row.credit}
       </Text>)}

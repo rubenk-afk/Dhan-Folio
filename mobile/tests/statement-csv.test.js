@@ -39,3 +39,20 @@ test('mapping rejects duplicate roles, ambiguous amounts, malformed dates and un
   assert.throws(()=>toReviewRows('Memo,In,When,Out\nShop,,2026-01-15,12.50,extra',mapping),/different number/);
   assert.throws(()=>inspect('Memo,In,When,Out'),/1 to 500 rows/);
 });
+
+const dayFirst={description:0,date:1,credit:2,debit:3,dateFormat:'DD/MM/YYYY'};
+const sampleDate=d=>'Memo,Date,In,Out\nTea,'+d+',,12.50';
+test('day-first review normalizes ambiguous dates only with explicit format',()=>{
+  const iso=toReviewRows(sampleDate('2026-04-03'),{...dayFirst,dateFormat:'YYYY-MM-DD'});
+  assert.deepEqual(toReviewRows(sampleDate('03/04/2026'),dayFirst),iso);
+  assert.throws(()=>toReviewRows(sampleDate('03/04/2026'),{...dayFirst,dateFormat:undefined}),/Invalid date/);
+});
+test('day-first rejects mixed and impossible dates and preserves leap days',()=>{
+  assert.equal(toReviewRows(sampleDate('29/02/2024'),dayFirst)[0].date,'2024-02-29');
+  for(const d of ['29/02/2025','31/04/2026','1/1/2026','12/31/2026','01/01/0000','2026-01-01'])
+    assert.throws(()=>toReviewRows(sampleDate(d),dayFirst),/Invalid date on row 2/);
+  assert.throws(()=>toReviewRows(sampleDate('31/12/2026')+'\nShop,2026-01-01,1,',dayFirst),/row 3/);
+});
+test('unsupported date formats are not guessed',()=>{
+  assert.throws(()=>toReviewRows(sampleDate('2026-01-01'),{...dayFirst,dateFormat:'auto'}),/supported date/);
+});
