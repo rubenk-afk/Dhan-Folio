@@ -6,7 +6,8 @@
     "orientation": "portrait",
     "android": {
       "package": "dev.dhanfolio.lesson",
-      "allowBackup": false
+      "allowBackup": false,
+      "blockedPermissions": ["android.permission.SYSTEM_ALERT_WINDOW"]
     },
     "plugins": [
       "expo-sqlite",
