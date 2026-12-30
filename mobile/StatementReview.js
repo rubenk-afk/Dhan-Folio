@@ -5,6 +5,9 @@ import {request} from './api';
 import statement from './statementCsv';
 import {decimal} from './money';
 import {randomUUID} from 'expo-crypto';
+import * as DocumentPicker from 'expo-document-picker';
+import {File} from 'expo-file-system';
+import {readPickedStatement} from './statementFile';
 
 export default function StatementReview({token,run,busy,close,hidden}){
   const {s,spread}=useTheme();
@@ -12,11 +15,20 @@ export default function StatementReview({token,run,busy,close,hidden}){
   const [account,setAccount]=useState(null),[input,setInput]=useState(''),[rows,setRows]=useState(null),[message,setMessage]=useState('');
   const [review,setReview]=useState(null),[selected,setSelected]=useState({}),[categoryByLine,setCategoryByLine]=useState({});
   const [columns,setColumns]=useState(null),[mapping,setMapping]=useState(null),[mappedPreview,setMappedPreview]=useState(null);
+  const [fileName,setFileName]=useState(null);
   const [actual,setActual]=useState(''),[note,setNote]=useState(''),[balanceReview,setBalanceReview]=useState(null);
   useEffect(()=>{if(!hidden)run(async()=>{const [a,t,c]=await Promise.all([request('accounts',token),request('transactions',token),request('categories',token)]);
     setAccounts(a);setTransactions(t);setCategories(c);setAccount(a[0]?.id??null);});},[hidden]);
   const action=(label,go,disabled=false)=><Button label={label} style={s.link} disabled={busy||disabled} onPress={go}><Text style={s.linkText}>{label}</Text></Button>;
   function clearReview(){setRows(null);setReview(null);setSelected({});setCategoryByLine({});setMessage('');}
+  async function chooseFile(){
+    const picked=await DocumentPicker.getDocumentAsync({type:'*/*',multiple:false,copyToCacheDirectory:true,base64:false});
+    if(picked.canceled)return;
+    clearReview();setColumns(null);setMapping(null);setMappedPreview(null);setFileName(null);setInput('');
+    const selected=await readPickedStatement(picked,{web:Platform.OS==='web',NativeFile:File});
+    setInput(selected.text);setFileName(selected.name);
+    setMessage(selected.name+' loaded locally ('+selected.inspected.count+' row(s)). Review the columns before comparing. Nothing has been sent.');
+  }
   function beginMapping(){
     const inspected=statement.inspect(input);
     const standard=inspected.headers.map(value=>value.toLowerCase()).join('|')==='date|description|debit|credit';
@@ -80,12 +92,14 @@ export default function StatementReview({token,run,busy,close,hidden}){
     <Text style={s.muted}>Show amounts on the dashboard before comparing or exporting financial data.</Text></View>;
   return <View>{action('Back to Profile',close)}
     <Text style={s.heading}>Compare statement CSV</Text>
-    <Text style={s.muted}>Paste up to 500 statement rows. Review which columns mean date, description, debit and credit before comparing. Dates use YYYY-MM-DD and amounts use two decimal places. Comparing is read-only. Only selected unmatched rows post after explicit confirmation.</Text>
+    <Text style={s.muted}>Choose a UTF-8 CSV file up to 1 MB or paste up to 500 statement rows. Review which columns mean date, description, debit and credit before comparing. Dates use YYYY-MM-DD and amounts use two decimal places. Comparing is read-only. Only selected unmatched rows post after explicit confirmation.</Text>
     <Text style={s.field}>Account</Text>
     {accounts.map(a=><View key={a.id}>{action((a.id===account?'✓ ':'')+a.name+' · '+a.currency+' · '+a.balance,()=>{setAccount(a.id);clearReview();setMappedPreview(null);setBalanceReview(null);})}</View>)}
     <Text style={s.field}>Statement CSV</Text>
+    {action('Choose CSV file',()=>run(chooseFile))}
+    {!!fileName&&<Text style={s.muted}>Selected file · {fileName}</Text>}
     <TextInput accessibilityLabel="Statement CSV" multiline style={[s.input,{minHeight:130,textAlignVertical:'top'}]}
-      value={input} onChangeText={v=>{setInput(v);setColumns(null);setMapping(null);setMappedPreview(null);clearReview();}} placeholder={'date,description,debit,credit\n2026-01-15,Sample shop,12.50,'}/>
+      value={input} maxLength={1_000_000} onChangeText={v=>{setInput(v);setFileName(null);setColumns(null);setMapping(null);setMappedPreview(null);clearReview();}} placeholder={'date,description,debit,credit\n2026-01-15,Sample shop,12.50,'}/>
     {action('Review CSV columns',()=>run(beginMapping))}
     {columns&&<View style={s.item}>
       <Text style={s.title}>Map {columns.count} row(s) · {accounts.find(a=>a.id===account)?.name||'choose an account'}</Text>

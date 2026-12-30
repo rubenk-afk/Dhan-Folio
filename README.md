@@ -20,6 +20,8 @@
 
 [Correct a mistaken loan opening](learning/26-loan-opening-correction.md) explains the reviewed cancellation when no later loan entries exist.
 
+[Select and review a statement CSV file](learning/27-csv-file-selection.md) explains bounded local file selection, explicit column mapping and the separate posting confirmation.
+
 [Personal cost and statement comparison walkthrough](learning/16-personal-cost-and-csv.md) explains purchase-month share reporting, CSV paste review and ledger export.
 
 [Budget rollover and forecast walkthrough](learning/15-budget-rollover.md) covers custom dates, planned expenses and historical refunds.
