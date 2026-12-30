@@ -166,7 +166,7 @@ class BackupValidationTests {
         var beforeOpen=linked();rows(beforeOpen,"loanEvents").get(0).put("kind","INTEREST");
         assertThrows(ResponseStatusException.class,()->restorable(beforeOpen));
     }
-    @Test void reviewedLoanReversalRequiresImmediateOwnedMatchingEvent(){
+    @Test void reviewedLoanReversalRequiresEarlierOwnedUnreversedMatchingEvent(){
         var valid=linked();valid.put("version",6);
         rows(valid,"loanEvents").forEach(row->row.put("reverses_event_id",null));
         rows(valid,"loanEvents").add(new LinkedHashMap<>(Map.of("id",11,"loan_id",6,"account_id",1,"kind","INTEREST",
@@ -185,6 +185,24 @@ class BackupValidationTests {
         assertThrows(ResponseStatusException.class,()->restorable(wrongAccount));
         var legacy=copy(valid);legacy.put("version",5);
         assertThrows(ResponseStatusException.class,()->restorable(legacy));
+    }
+    @Test void olderLoanRepaymentReversalRestoresWithoutDroppingLaterInterest(){
+        var valid=linked();valid.put("version",6);
+        rows(valid,"loanEvents").forEach(row->row.put("reverses_event_id",null));
+        rows(valid,"loanEvents").add(new LinkedHashMap<>(Map.of("id",11,"loan_id",6,"account_id",1,"kind","INTEREST",
+                "amount","2.00","account_delta","2.00","balance_after","86.00",
+                "created_at","2026-12-29T02:30:00Z")));
+        rows(valid,"loanEvents").get(2).put("reverses_event_id",null);
+        rows(valid,"loanEvents").add(new LinkedHashMap<>(Map.of("id",12,"loan_id",6,"account_id",1,"kind","REVERSAL",
+                "amount","4.00","account_delta","-4.00","balance_after","80.00","reverses_event_id",8,
+                "created_at","2026-12-29T04:00:00Z")));
+        rows(valid,"accounts").get(0).put("balance","80.00");
+        rows(valid,"loans").get(0).put("outstanding","10.00");
+        assertDoesNotThrow(()->restorable(valid));
+        var duplicate=copy(valid);rows(duplicate,"loanEvents").add(new LinkedHashMap<>(Map.of("id",13,"loan_id",6,
+                "account_id",1,"kind","REVERSAL","amount","4.00","account_delta","-4.00",
+                "balance_after","76.00","reverses_event_id",8,"created_at","2026-12-29T04:30:00Z")));
+        assertThrows(ResponseStatusException.class,()->restorable(duplicate));
     }
     @Test void currencyTransferMustRetainExactRateFeeCurrenciesAndBalance(){
         var valid=core();rows(valid,"accounts").get(0).put("balance","69.00");

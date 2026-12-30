@@ -280,7 +280,7 @@ public class BackupRestoreService {
             add(totals,account,after.subtract(before));
         }
         Map<Long,JsonNode> loans=new HashMap<>(),loanEvents=new HashMap<>();
-        Map<Long,Long> previousLoanEvent=new HashMap<>();Map<Long,BigDecimal> repayments=new HashMap<>();Set<Long> opened=new HashSet<>();
+        Set<Long> reversedLoanEvents=new HashSet<>();Map<Long,BigDecimal> repayments=new HashMap<>();Set<Long> opened=new HashSet<>();
         for(JsonNode row:root.path("loans")){
             long loan=id(row,"id"),account=id(row,"opening_account_id");
             String direction=string(row,"direction",8,false);oneOf(direction,"loan direction",Set.of("LENT","BORROWED"));
@@ -306,7 +306,7 @@ public class BackupRestoreService {
             JsonNode reversalRef=row.path("reverses_event_id");
             if("REVERSAL".equals(kind)){
                 long targetId=id(row,"reverses_event_id");JsonNode target=loanEvents.get(targetId);
-                if(target==null || !Long.valueOf(targetId).equals(previousLoanEvent.get(loan)) ||
+                if(target==null || !reversedLoanEvents.add(targetId) ||
                         id(target,"loan_id")!=loan || id(target,"account_id")!=account ||
                         !("REPAY".equals(target.path("kind").asText()) || "INTEREST".equals(target.path("kind").asText())) ||
                         value.compareTo(amount(target,"amount",true))!=0 ||
@@ -327,7 +327,7 @@ public class BackupRestoreService {
                 if(!opened.contains(loan))throw invalid("Loan repayment predates opening");
                 repayments.merge(loan,value,BigDecimal::add);
             }else if(!opened.contains(loan))throw invalid("Loan entry predates opening");
-            loanEvents.put(eventId,row);previousLoanEvent.put(loan,eventId);
+            loanEvents.put(eventId,row);
             add(totals,account,delta);
         }
         for(var entry:loans.entrySet()){

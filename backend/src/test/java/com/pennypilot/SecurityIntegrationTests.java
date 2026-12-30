@@ -252,12 +252,15 @@ class SecurityIntegrationTests extends MySqlIntegrationTest {
         jdbc.sql("INSERT INTO loan_events(loan_id,user_id,account_id,request_id,request_fingerprint,kind,amount,account_delta,balance_after,created_at) VALUES(:loan,:user,:account,:key,:fingerprint,'INTEREST',2,2,86,UTC_TIMESTAMP(6))")
                 .param("loan",originalLoan).param("user",owner.getId()).param("account",account)
                 .param("key",UUID.randomUUID().toString()).param("fingerprint","f".repeat(64)).update();
-        long originalInterest=jdbc.sql("SELECT id FROM loan_events WHERE loan_id=:loan AND kind='INTEREST'")
+        long originalInterest=jdbc.sql("SELECT id FROM loan_events WHERE loan_id=:loan AND kind='INTEREST' ORDER BY id LIMIT 1")
                 .param("loan",originalLoan).query(Long.class).single();
-        jdbc.sql("INSERT INTO loan_events(loan_id,user_id,account_id,request_id,request_fingerprint,kind,amount,account_delta,balance_after,reverses_event_id,created_at) VALUES(:loan,:user,:account,:key,:fingerprint,'REVERSAL',2,-2,84,:target,UTC_TIMESTAMP(6))")
+        jdbc.sql("INSERT INTO loan_events(loan_id,user_id,account_id,request_id,request_fingerprint,kind,amount,account_delta,balance_after,created_at) VALUES(:loan,:user,:account,:key,:fingerprint,'INTEREST',1,1,87,UTC_TIMESTAMP(6))")
+                .param("loan",originalLoan).param("user",owner.getId()).param("account",account)
+                .param("key",UUID.randomUUID().toString()).param("fingerprint","h".repeat(64)).update();
+        jdbc.sql("INSERT INTO loan_events(loan_id,user_id,account_id,request_id,request_fingerprint,kind,amount,account_delta,balance_after,reverses_event_id,created_at) VALUES(:loan,:user,:account,:key,:fingerprint,'REVERSAL',2,-2,85,:target,UTC_TIMESTAMP(6))")
                 .param("loan",originalLoan).param("user",owner.getId()).param("account",account)
                 .param("key",UUID.randomUUID().toString()).param("fingerprint","g".repeat(64)).param("target",originalInterest).update();
-        jdbc.sql("INSERT INTO account_reconciliations(account_id,request_id,before_balance,after_balance,note,created_at) VALUES(:account,:key,84,82,'Fictional count',UTC_TIMESTAMP(6))")
+        jdbc.sql("INSERT INTO account_reconciliations(account_id,request_id,before_balance,after_balance,note,created_at) VALUES(:account,:key,85,83,'Fictional count',UTC_TIMESTAMP(6))")
                 .param("account",account).param("key",UUID.randomUUID().toString()).update();
         jdbc.sql("INSERT INTO savings_goals(user_id,account_id,name,target_amount,archived,created_at) VALUES(:user,:account,'Fictional recovery drill goal',200,0,UTC_TIMESTAMP(6))")
                 .param("user",owner.getId()).param("account",account).update();
@@ -284,7 +287,7 @@ class SecurityIntegrationTests extends MySqlIntegrationTest {
         jdbc.sql("INSERT INTO statement_posted_rows(user_id,account_id,row_hash,transaction_id,created_at) VALUES(:user,:account,:hash,:transaction,UTC_TIMESTAMP(6))")
                 .param("user",owner.getId()).param("account",account).param("hash",statementHash)
                 .param("transaction",original).update();
-        jdbc.sql("UPDATE accounts SET balance=61 WHERE id=:account").param("account",account).update();
+        jdbc.sql("UPDATE accounts SET balance=62 WHERE id=:account").param("account",account).update();
         assertEquals(200,call("POST","/api/security/reauth",bearer(token),
                 "{\"password\":\"Test-only-Password1!\"}").statusCode());
         JsonNode backup=body(call("POST","/api/privacy/backup",bearer(token),
@@ -347,7 +350,7 @@ class SecurityIntegrationTests extends MySqlIntegrationTest {
                 .param("user",owner.getId()).query(Long.class).single();
         long restoredLoan=jdbc.sql("SELECT id FROM loans WHERE user_id=:user").param("user",owner.getId()).query(Long.class).single();
         assertNotEquals(account,restoredAccount);assertNotEquals(originalLoan,restoredLoan);
-        assertEquals(4,jdbc.sql("SELECT COUNT(*) FROM loan_events WHERE loan_id=:loan AND account_id=:account AND user_id=:user")
+        assertEquals(5,jdbc.sql("SELECT COUNT(*) FROM loan_events WHERE loan_id=:loan AND account_id=:account AND user_id=:user")
                 .param("loan",restoredLoan).param("account",restoredAccount).param("user",owner.getId()).query(Integer.class).single());
         assertEquals(1,jdbc.sql("SELECT COUNT(*) FROM loan_events r JOIN loan_events e ON e.id=r.reverses_event_id WHERE r.loan_id=:loan AND r.user_id=:user AND r.kind='REVERSAL' AND e.kind='INTEREST' AND e.loan_id=:loan")
                 .param("loan",restoredLoan).param("user",owner.getId()).query(Integer.class).single());
@@ -377,7 +380,7 @@ class SecurityIntegrationTests extends MySqlIntegrationTest {
         assertEquals("ALREADY_POSTED",body(reviewedAgain).get("rows").get(0).get("status").asText());
         assertEquals(0,new java.math.BigDecimal("6.00").compareTo(jdbc.sql("SELECT outstanding FROM loans WHERE id=:loan")
                 .param("loan",restoredLoan).query(java.math.BigDecimal.class).single()));
-        assertEquals(0,new java.math.BigDecimal("61.00").compareTo(jdbc.sql("SELECT balance FROM accounts WHERE id=:account")
+        assertEquals(0,new java.math.BigDecimal("62.00").compareTo(jdbc.sql("SELECT balance FROM accounts WHERE id=:account")
                 .param("account",restoredAccount).query(java.math.BigDecimal.class).single()));
         assertEquals(0,new java.math.BigDecimal("60.00").compareTo(jdbc.sql("SELECT balance FROM accounts WHERE id=:account")
                 .param("account",restoredForeign).query(java.math.BigDecimal.class).single()));

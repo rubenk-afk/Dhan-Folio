@@ -165,9 +165,9 @@ public class LoanGoalService {
                 .optional().orElseThrow(()->missing("Loan event"));
         if(!("REPAY".equals(target[2]) || "INTEREST".equals(target[2])))
             throw conflict("Only a repayment or interest entry can be reversed");
-        long latest=jdbc.sql("SELECT id FROM loan_events WHERE loan_id=:loan AND user_id=:user ORDER BY id DESC LIMIT 1")
-                .param("loan",loanId).param("user",userId).query(Long.class).single();
-        if(latest!=eventId)throw conflict("Only the latest loan entry can be reversed; review later entries first");
+        boolean alreadyReversed=jdbc.sql("SELECT id FROM loan_events WHERE reverses_event_id=:target AND user_id=:user")
+                .param("target",eventId).param("user",userId).query(Long.class).optional().isPresent();
+        if(alreadyReversed)throw conflict("This loan entry has already been reversed");
         Account account=account(userId,(Long)target[1]);
         BigDecimal delta=((BigDecimal)target[4]).negate();
         balance(account,delta);

@@ -105,6 +105,28 @@ class LoanGoalTests extends MySqlIntegrationTest {
         long different=service.open(user,new LoanGoalService.OpenLoan(UUID.randomUUID(),bank,"BORROWED","Lender",new BigDecimal("5")));
         status(409,()->service.reverse(user,different,service.events(user,different).getFirst().id(),request));
     }
+    @Test void olderRepaymentAndInterestReversalsKeepLaterEntriesAndCashHistory() {
+        long loan=service.open(user,new LoanGoalService.OpenLoan(UUID.randomUUID(),bank,"LENT","Friend",new BigDecimal("100")));
+        service.repay(user,loan,new LoanGoalService.RepayLoan(UUID.randomUUID(),bank,new BigDecimal("30")));
+        long first=service.events(user,loan).getLast().id();
+        service.repay(user,loan,new LoanGoalService.RepayLoan(UUID.randomUUID(),bank,new BigDecimal("20")));
+        long second=service.events(user,loan).getLast().id();
+        service.interest(user,loan,new LoanGoalService.RepayLoan(UUID.randomUUID(),bank,new BigDecimal("5")));
+        long interest=service.events(user,loan).getLast().id();
+        amount("955",balance(bank));amount("50",service.loans(user).getFirst().outstanding());
+        UUID key=UUID.randomUUID();
+        service.reverse(user,loan,first,new LoanGoalService.ReverseLoanEvent(key));
+        service.reverse(user,loan,first,new LoanGoalService.ReverseLoanEvent(key));
+        amount("925",balance(bank));amount("80",service.loans(user).getFirst().outstanding());
+        status(409,()->service.reverse(user,loan,first,new LoanGoalService.ReverseLoanEvent(UUID.randomUUID())));
+        status(404,()->service.reverse(other,loan,second,new LoanGoalService.ReverseLoanEvent(UUID.randomUUID())));
+        service.reverse(user,loan,interest,new LoanGoalService.ReverseLoanEvent(UUID.randomUUID()));
+        amount("920",balance(bank));amount("80",service.loans(user).getFirst().outstanding());
+        assertEquals(6,service.events(user,loan).size());
+        assertEquals(second,service.events(user,loan).get(2).id());
+        var month=YearMonth.now(ZoneId.of("Asia/Kolkata"));
+        assertEquals("0.00",analytics.report(user,month.getYear(),month.getMonthValue()).loanInterest().received());
+    }
     @Test void interestReversalCorrectsReportAndRejectsInsufficientBalance(){
         long lent=service.open(user,new LoanGoalService.OpenLoan(UUID.randomUUID(),bank,"LENT","Friend",new BigDecimal("50")));
         service.interest(user,lent,new LoanGoalService.RepayLoan(UUID.randomUUID(),savings,new BigDecimal("15")));

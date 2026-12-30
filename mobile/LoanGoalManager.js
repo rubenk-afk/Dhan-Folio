@@ -4,6 +4,7 @@ import {Text,TextInput,useTheme,Button} from './ui';
 import {request} from './api';
 import {decimal} from './money';
 import {randomUUID} from 'expo-crypto';
+import {reversibleLoanEvents} from './loanReversals';
 
 export default function LoanGoalManager({token,currency,hidden,run,busy,close}){
   const {s}=useTheme();
@@ -74,13 +75,15 @@ export default function LoanGoalManager({token,currency,hidden,run,busy,close}){
         {l.exactOutstanding!=='0.00'&&action('Record principal repayment',()=>open('repay',l))}
         {action(l.direction==='LENT'?'Record interest received':'Record interest paid',()=>open('interest',l))}</View>)}
       {events&&<View style={s.item}><Text style={s.title}>Loan #{events.id} entries</Text>
-        {events.rows.map(e=><Text key={e.id} style={s.muted}>{e.kind} · {money(e.exactAmount)} · account #{e.accountId}
-          {e.reversesEventId?' · reverses #'+e.reversesEventId:''}</Text>)}
-        {['REPAY','INTEREST'].includes(events.rows.at(-1)?.kind)&&!reversal&&
-          action('Review reversal of latest entry',()=>setReversal({event:events.rows.at(-1),requestId:randomUUID(),confirmed:false}))}
+        {events.rows.map(e=><View key={e.id} style={s.item}>
+          <Text style={s.muted}>{e.kind} · {money(e.exactAmount)} · account #{e.accountId}
+            {e.reversesEventId?' · reverses #'+e.reversesEventId:''}</Text>
+          {reversibleLoanEvents(events.rows).some(candidate=>candidate.id===e.id) && !reversal &&
+            action('Review reversal of entry #'+e.id,()=>setReversal({event:e,requestId:randomUUID(),confirmed:false}))}
+        </View>)}
         {reversal&&<View style={s.item}>
           <Text style={s.title}>Reverse {reversal.event.kind.toLowerCase()} entry #{reversal.event.id}</Text>
-          <Text style={s.muted}>{money(reversal.event.exactAmount)} · {accounts.find(a=>a.id===reversal.event.accountId)?.name||'Account #'+reversal.event.accountId}. This records an opposite cash movement. Repayment reversal restores principal owed; interest reversal leaves principal unchanged. No bank payment is made.</Text>
+          <Text style={s.muted}>{money(reversal.event.exactAmount)} · {accounts.find(a=>a.id===reversal.event.accountId)?.name||'Account #'+reversal.event.accountId}. This records an opposite cash movement now, even for an older entry. Repayment reversal restores principal owed; interest reversal leaves principal unchanged. The original entry stays in history. No bank payment is made.</Text>
           {action(reversal.confirmed?'Confirm reversal':'Review and confirm reversal',()=>reversal.confirmed?
             run(async()=>{await request('loans/'+events.id+'/events/'+reversal.event.id+'/reverse',token,
               {requestId:reversal.requestId},'POST');await load();}):setReversal({...reversal,confirmed:true}))}
