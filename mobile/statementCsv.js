@@ -24,11 +24,33 @@ function exact(value){
   if(!/^(?:0|[1-9]\d{0,16})(?:\.\d{1,2})?$/.test(value))throw Error('Use nonnegative amounts with at most two decimals.');
   const [whole,part='']=value.split('.');return (whole+(part+'00').slice(0,2)).replace(/^0+(?=\d)/,'');
 }
-function parse(text){
+function inspect(text){
   const rows=cells(text.replace(/^\uFEFF/,''));
-  if(!rows.length || rows[0].map(v=>v.trim().toLowerCase()).join('|')!==header.join('|'))
-    throw Error('Expected columns: date,description,debit,credit.');
-  return rows.slice(1).map((r,i)=>{
+  if(rows.length<2 || rows[0].length<4 || rows[0].length>20 || rows.length>501 ||
+      rows[0].some(value=>!value.trim() || value.length>100))
+    throw Error('Use a CSV header with 4 to 20 named columns and 1 to 500 rows.');
+  return {headers:rows[0].map(value=>value.trim()),count:rows.length-1};
+}
+function columns(text,mapping){
+  const rows=cells(text.replace(/^\uFEFF/,''));
+  if(!mapping){
+    if(!rows.length || rows[0].map(v=>v.trim().toLowerCase()).join('|')!==header.join('|'))
+      throw Error('Expected columns: date,description,debit,credit.');
+    return rows.slice(1);
+  }
+  inspect(text);
+  const positions=header.map(role=>mapping[role]);
+  if(positions.some(index=>!Number.isInteger(index) || index<0 || index>=rows[0].length) ||
+      new Set(positions).size!==4)
+    throw Error('Choose four different columns for date, description, debit and credit.');
+  return rows.slice(1).map((row,i)=>{
+    if(row.length!==rows[0].length)throw Error('Row '+(i+2)+' has a different number of columns.');
+    return positions.map(index=>row[index]);
+  });
+}
+function parse(text,mapping){
+  const rows=columns(text,mapping);
+  return rows.map((r,i)=>{
     if(r.length!==4)throw Error('Row '+(i+2)+' must have four columns.');
     const [date,description,debit,credit]=r.map(v=>v.trim());
     const d=new Date(date+'T00:00:00Z');
@@ -40,8 +62,8 @@ function parse(text){
     return {date,description,debit:debit||'',credit:credit||'',cents,direction:debit?'debit':'credit'};
   });
 }
-function toReviewRows(text){
-  return parse(text).map(row=>({date:row.date,description:row.description,
+function toReviewRows(text,mapping){
+  return parse(text,mapping).map(row=>({date:row.date,description:row.description,
     ...(row.debit?{debit:row.debit}:{credit:row.credit})}));
 }
 function ledgerSide(t,accountId){
@@ -72,4 +94,4 @@ function exportLedger(transactions,accountId){
   });
   return [header.join(','),...rows.map(row=>row.map(escape).join(','))].join('\r\n')+'\r\n';
 }
-module.exports={parse,toReviewRows,compare,exportLedger};
+module.exports={inspect,parse,toReviewRows,compare,exportLedger};

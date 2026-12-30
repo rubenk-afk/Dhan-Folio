@@ -11,15 +11,30 @@ export default function StatementReview({token,run,busy,close,hidden}){
   const [accounts,setAccounts]=useState([]),[transactions,setTransactions]=useState([]),[categories,setCategories]=useState([]);
   const [account,setAccount]=useState(null),[input,setInput]=useState(''),[rows,setRows]=useState(null),[message,setMessage]=useState('');
   const [review,setReview]=useState(null),[selected,setSelected]=useState({}),[categoryByLine,setCategoryByLine]=useState({});
+  const [columns,setColumns]=useState(null),[mapping,setMapping]=useState(null),[mappedPreview,setMappedPreview]=useState(null);
   const [actual,setActual]=useState(''),[note,setNote]=useState(''),[balanceReview,setBalanceReview]=useState(null);
   useEffect(()=>{if(!hidden)run(async()=>{const [a,t,c]=await Promise.all([request('accounts',token),request('transactions',token),request('categories',token)]);
     setAccounts(a);setTransactions(t);setCategories(c);setAccount(a[0]?.id??null);});},[hidden]);
   const action=(label,go,disabled=false)=><Button label={label} style={s.link} disabled={busy||disabled} onPress={go}><Text style={s.linkText}>{label}</Text></Button>;
-  function clearReview(){setRows(null);setReview(null);setSelected({});setCategoryByLine({});}
-  function parsedRows(){return statement.toReviewRows(input);}
-  async function preview(){
+  function clearReview(){setRows(null);setReview(null);setSelected({});setCategoryByLine({});setMessage('');}
+  function beginMapping(){
+    const inspected=statement.inspect(input);
+    const standard=inspected.headers.map(value=>value.toLowerCase()).join('|')==='date|description|debit|credit';
+    setColumns(inspected);setMapping(standard?{date:0,description:1,debit:2,credit:3}:
+      {date:null,description:null,debit:null,credit:null});
+    setMappedPreview(null);clearReview();
+  }
+  function previewMapping(){
     if(account==null)throw Error('Choose an account.');
-    const result=await request('statements/review',token,{accountId:account,rows:parsedRows()});
+    const mapped=statement.toReviewRows(input,mapping);
+    setMappedPreview({input,account,mapping:{...mapping},rows:mapped});
+    clearReview();
+  }
+  async function preview(){
+    if(!mappedPreview || mappedPreview.input!==input || mappedPreview.account!==account ||
+        JSON.stringify(mappedPreview.mapping)!==JSON.stringify(mapping))
+      throw Error('Review the column mapping again before comparing.');
+    const result=await request('statements/review',token,{accountId:account,rows:statement.toReviewRows(input,mapping)});
     setReview(result);setRows(result.rows);setSelected({});setCategoryByLine({});
     setMessage('Server review only. Select unmatched rows below; nothing has been posted.');
   }
@@ -65,13 +80,31 @@ export default function StatementReview({token,run,busy,close,hidden}){
     <Text style={s.muted}>Show amounts on the dashboard before comparing or exporting financial data.</Text></View>;
   return <View>{action('Back to Profile',close)}
     <Text style={s.heading}>Compare statement CSV</Text>
-    <Text style={s.muted}>Paste up to 500 statement rows with date,description,debit,credit columns. Dates use YYYY-MM-DD and amounts use two decimal places. Comparing is read-only. Only selected unmatched rows post after explicit confirmation.</Text>
+    <Text style={s.muted}>Paste up to 500 statement rows. Review which columns mean date, description, debit and credit before comparing. Dates use YYYY-MM-DD and amounts use two decimal places. Comparing is read-only. Only selected unmatched rows post after explicit confirmation.</Text>
     <Text style={s.field}>Account</Text>
-    {accounts.map(a=><View key={a.id}>{action((a.id===account?'✓ ':'')+a.name+' · '+a.currency+' · '+a.balance,()=>{setAccount(a.id);clearReview();setBalanceReview(null);})}</View>)}
+    {accounts.map(a=><View key={a.id}>{action((a.id===account?'✓ ':'')+a.name+' · '+a.currency+' · '+a.balance,()=>{setAccount(a.id);clearReview();setMappedPreview(null);setBalanceReview(null);})}</View>)}
     <Text style={s.field}>Statement CSV</Text>
     <TextInput accessibilityLabel="Statement CSV" multiline style={[s.input,{minHeight:130,textAlignVertical:'top'}]}
-      value={input} onChangeText={v=>{setInput(v);clearReview();}} placeholder={'date,description,debit,credit\n2026-01-15,Sample shop,12.50,'}/>
-    {action('Compare rows on server',()=>run(preview))}
+      value={input} onChangeText={v=>{setInput(v);setColumns(null);setMapping(null);setMappedPreview(null);clearReview();}} placeholder={'date,description,debit,credit\n2026-01-15,Sample shop,12.50,'}/>
+    {action('Review CSV columns',()=>run(beginMapping))}
+    {columns&&<View style={s.item}>
+      <Text style={s.title}>Map {columns.count} row(s) · {accounts.find(a=>a.id===account)?.name||'choose an account'}</Text>
+      <Text style={s.muted}>Choose each column explicitly. Debit is money leaving this account; credit is money entering it. Extra columns are ignored only after your review.</Text>
+      {['date','description','debit','credit'].map(role=><View key={role} style={s.item}>
+        <Text style={s.field}>{role.toUpperCase()} · {mapping?.[role]==null?'choose a column':columns.headers[mapping[role]]+' (#'+(mapping[role]+1)+')'}</Text>
+        {columns.headers.map((name,index)=><View key={index}>{action((mapping?.[role]===index?'✓ ':'')+'Column '+(index+1)+' · '+name,
+          ()=>{setMapping(previous=>({...previous,[role]:index}));setMappedPreview(null);clearReview();})}</View>)}
+      </View>)}
+      {action('Preview mapped rows',()=>run(previewMapping))}
+    </View>}
+    {mappedPreview&&<View style={s.item}>
+      <Text style={s.title}>Review mapped amounts before server comparison</Text>
+      {mappedPreview.rows.slice(0,3).map((row,index)=><Text key={index} style={s.muted}>
+        {row.date} · {row.description} · {row.debit?'debit '+row.debit:'credit '+row.credit}
+      </Text>)}
+      <Text style={s.muted}>{mappedPreview.rows.length} row(s) validated locally. No statement rows have been posted.</Text>
+      {action('Confirm mapping and compare on server',()=>run(preview))}
+    </View>}
     {action(Platform.OS==='web'?'Download ledger CSV':'Share ledger CSV',()=>run(exportCsv))}
     {!!message&&<Text style={s.muted}>{message}</Text>}
     {rows&&<><Text style={s.section}>Review · {rows.length} rows</Text>

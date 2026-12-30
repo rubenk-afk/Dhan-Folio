@@ -1,6 +1,6 @@
 const {test}=require('node:test');
 const assert=require('node:assert/strict');
-const {parse,toReviewRows,compare,exportLedger}=require('../statementCsv');
+const {inspect,parse,toReviewRows,compare,exportLedger}=require('../statementCsv');
 
 const transaction={id:4,sourceAccountId:2,destinationAccountId:null,occurredAt:'2026-01-14T20:00:00Z',exactAmount:'12.50',description:'Sample shop'};
 test('CSV compares exact account side, local date and amount without double matching',()=>{
@@ -21,4 +21,21 @@ test('server review payload preserves exact debit or credit with no empty opposi
   assert.deepEqual(toReviewRows('date,description,debit,credit\n2026-01-15,Debit,12.50,\n2026-01-16,Credit,,7.00'),[
     {date:'2026-01-15',description:'Debit',debit:'12.50'},
     {date:'2026-01-16',description:'Credit',credit:'7.00'}]);
+});
+test('explicit column mapping accepts reordered names and ignores reviewed extra columns',()=>{
+  const csv='Memo,Credit INR,When,Unused,Debit INR\nShop,,2026-01-15,x,12.50\nPay,7.00,2026-01-16,y,';
+  assert.deepEqual(inspect(csv),{headers:['Memo','Credit INR','When','Unused','Debit INR'],count:2});
+  assert.deepEqual(toReviewRows(csv,{date:2,description:0,debit:4,credit:1}),[
+    {date:'2026-01-15',description:'Shop',debit:'12.50'},
+    {date:'2026-01-16',description:'Pay',credit:'7.00'}]);
+  assert.throws(()=>parse(csv),/Expected columns/);
+});
+test('mapping rejects duplicate roles, ambiguous amounts, malformed dates and uneven rows',()=>{
+  const csv='Memo,In,When,Out\nShop,,2026-01-15,12.50';
+  const mapping={date:2,description:0,debit:3,credit:1};
+  assert.throws(()=>toReviewRows(csv,{...mapping,credit:3}),/four different/);
+  assert.throws(()=>toReviewRows('Memo,In,When,Out\nShop,2.00,2026-01-15,12.50',mapping),/either debit or credit/);
+  assert.throws(()=>toReviewRows('Memo,In,When,Out\nShop,,15-01-2026,12.50',mapping),/Invalid date/);
+  assert.throws(()=>toReviewRows('Memo,In,When,Out\nShop,,2026-01-15,12.50,extra',mapping),/different number/);
+  assert.throws(()=>inspect('Memo,In,When,Out'),/1 to 500 rows/);
 });

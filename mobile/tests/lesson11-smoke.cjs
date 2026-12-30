@@ -2,6 +2,7 @@
 // All requests stay on loopback; no real email, payment or existing ledger is used.
 const assert = require('node:assert/strict');
 const {randomUUID} = require('node:crypto');
+const statement = require('../statementCsv');
 
 const api = 'http://127.0.0.1:8092/api/';
 const inbox = 'http://127.0.0.1:8025/api/v1/';
@@ -78,9 +79,22 @@ async function main() {
   assert.equal(finalEvents.filter(event => event.kind === 'REVERSAL').length, 1);
   assert.equal((await request('loans')).find(loan => loan.id === loanId).exactOutstanding, '100.00');
   assert.equal((await request('accounts')).find(account => account.id === bank.id).exactBalance, '905.00');
+
+  const date = new Date().toISOString().slice(0, 10);
+  const csv = 'Details,Money in,Booked,Money out\nFictional tea,,' + date + ',12.50';
+  const mapped = statement.toReviewRows(csv, {date: 2, description: 0, debit: 3, credit: 1});
+  const review = await request('statements/review', 'POST', {accountId: bank.id, rows: mapped});
+  assert.equal(review.rows[0].status, 'UNMATCHED');
+  assert.equal((await request('accounts')).find(account => account.id === bank.id).exactBalance, '905.00');
+  const selection = [{line: review.rows[0].line, type: 'EXPENSE', categoryId: null}];
+  await request('statements/confirm', 'POST', {reviewToken: review.reviewToken, selections: selection});
+  await request('statements/confirm', 'POST', {reviewToken: review.reviewToken, selections: selection});
+  assert.equal((await request('accounts')).find(account => account.id === bank.id).exactBalance, '892.50');
+  const repeated = await request('statements/review', 'POST', {accountId: bank.id, rows: mapped});
+  assert.equal(repeated.rows[0].status, 'ALREADY_POSTED');
   await request('auth/logout', 'POST', {}, 204);
   await request('accounts', 'GET', undefined, 401);
-  console.log('Lesson 11 local fixture passed: email, onboarding, older loan reversal, replay, balance and logout.');
+  console.log('Lesson 11 local fixture passed: email, onboarding, loan reversal, mapped statement preview/post/replay and logout.');
 }
 
 main().catch(error => { console.error(error.message); process.exitCode = 1; });

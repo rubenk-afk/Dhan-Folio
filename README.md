@@ -117,7 +117,7 @@ The connected ledger records transfers between fictional accounts. It cannot sen
 
 ## Develop and test
 
-For the current Lesson 11 preview, start **Start Lesson 11.command** with a fictional lesson database, then run `cd mobile && node tests/lesson11-smoke.cjs` in another Terminal. This repeatable local check confirms email sign-in, onboarding, an older loan correction, replay protection, balances and logout; it does not test a physical phone or bank connection. [Local handoff](learning/local-handoff.md) has the exact preview steps.
+For the current Lesson 11 preview, start **Start Lesson 11.command** with a fictional lesson database, then run `cd mobile && node tests/lesson11-smoke.cjs` in another Terminal. This repeatable local check confirms email sign-in, onboarding, an older loan correction, explicit mapped-statement posting, replay protection, balances and logout; it does not test a physical phone or bank connection. [Local handoff](learning/local-handoff.md) has the exact preview steps.
 
 The transaction smoke test below is specific to Lesson 2. Use the Auth smoke test at the top of this page for Lesson 3.
 

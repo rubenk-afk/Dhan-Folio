@@ -7,13 +7,13 @@ This is a **local learning preview**, with the existing five tabs and Light, Dar
 1. Open **Start Lesson 11.command** in the Dhan-Folio folder. Keep its Terminal window open. Run only one lesson at a time.
 2. Open `http://127.0.0.1:8081/` in the Mac browser. The local API stays on port 8092 and the fictional email inbox is at `http://127.0.0.1:8025/`.
 3. Use a fictional account. The preview stores its lesson database locally on this Mac. Closing the browser does not stop the server; Control+C in the lesson Terminal window does.
-4. Try the five tabs, appearance selector, a small manual entry, a category budget, monthly report and the refund review. Switch the spending preference and compare Home to the report using [Lesson 22](22-home-spending-summary.md). For partial group reimbursement, follow [Lesson 21](21-partial-reimbursement-cash.md).
+4. Try the five tabs, appearance selector, a small manual entry, a category budget, monthly report and the refund review. In **Profile → Compare statement CSV**, paste a fictional statement, explicitly map its date, description, debit and credit columns, preview the mapped rows, then compare without selecting anything to post. Switch the spending preference and compare Home to the report using [Lesson 22](22-home-spending-summary.md). For partial group reimbursement, follow [Lesson 21](21-partial-reimbursement-cash.md).
 
 ## Update the OnePlus preview
 
 1. Start Lesson 11 on the Mac and leave it running.
 2. Connect the OnePlus 11R by USB, enable USB debugging, and approve the phone's debugging prompt.
-3. Keep **Dhan-Folio-Android-Loan-History-Preview.apk** beside the Dhan-Folio folder and open **Install Android Preview.command**. It checks the package ID and signing certificate before updating with `adb install -r`, then forwards phone port 8092 to the Mac. **Do not uninstall the old app**: the update uses the same application ID and signing key to preserve local app data.
+3. Keep **Dhan-Folio-Android-CSV-Mapping-Preview.apk** beside the Dhan-Folio folder and open **Install Android Preview.command**. It checks the package ID and signing certificate before updating with `adb install -r`, then forwards phone port 8092 to the Mac. **Do not uninstall the old app**: the update uses the same application ID and signing key to preserve local app data.
 4. Open Dhan Folio on the phone and sign in with a fictional account. Check Home, Activity, Pay, Insights and Profile; Light, Dark and System; a manual entry; refund review; a partial group repayment; restart and session persistence. Use a simulated/cancelled UPI handoff only. Check camera, SMS/notification permissions and reminders with test material.
 5. If Android reports a signature mismatch, stop rather than uninstalling. Keep the previous APK and any backup. The physical phone has not been available to this build session, so these checks remain to be done on-device.
 
