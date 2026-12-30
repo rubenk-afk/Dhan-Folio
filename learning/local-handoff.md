@@ -7,7 +7,7 @@ This is a **local learning preview**, with the existing five tabs and Light, Dar
 1. Open **Start Lesson 11.command** in the Dhan-Folio folder. Keep its Terminal window open. Run only one lesson at a time.
 2. Open `http://127.0.0.1:8081/` in the Mac browser. The local API stays on port 8092 and the fictional email inbox is at `http://127.0.0.1:8025/`.
 3. Use a fictional account. The preview stores its lesson database locally on this Mac. Closing the browser does not stop the server; Control+C in the lesson Terminal window does.
-4. Try the five tabs, appearance selector, a small manual entry, a category budget, monthly report and the refund review. For partial group reimbursement, follow [Lesson 21](21-partial-reimbursement-cash.md).
+4. Try the five tabs, appearance selector, a small manual entry, a category budget, monthly report and the refund review. Switch the spending preference and compare Home to the report using [Lesson 22](22-home-spending-summary.md). For partial group reimbursement, follow [Lesson 21](21-partial-reimbursement-cash.md).
 
 ## Update the OnePlus preview
 

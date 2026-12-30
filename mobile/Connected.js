@@ -24,6 +24,8 @@ import LoanGoalManager from './LoanGoalManager';
 import FxTransferManager from './FxTransferManager';
 import ValuationRates from './ValuationRates';
 import {kolkataToday} from './valuationDate';
+import {monthNow} from './month';
+import {homeSpending,spendingDisplay} from './homeSpending';
 import BudgetManager from './BudgetManager';
 import LedgerManager from './LedgerManager';
 import ProfileForm from './ProfileForm';
@@ -76,7 +78,8 @@ function Choices({label, options, selected, onChange, disabled}) {
   </>;
 }
 
-function Home({currency,data, hidden, hide, start, busy,viewActivity,manageRates}) {
+function Home({currency,data, hidden, hide, start, busy,viewActivity,manageRates,openReport,
+               reimbursementMode,homeReport,homeMonth,showSpending,spendingBlocked,spendingPending}) {
   const {s,ink,muted,cream,green,serif,row,spread,palette,onCard,mode:appearanceMode}=useTheme();
   const actions={
     EXPENSE:['Expense','arrow-up-right',palette.expenseBackground,palette.danger],
@@ -85,6 +88,11 @@ function Home({currency,data, hidden, hide, start, busy,viewActivity,manageRates
   };
   const money = (value,unit=currency) => hidden ? '••••••' : value===null?'Separate currencies':unit==='INR'?rupees(value):unit+' '+value;
   const accountName = id => data.accounts.find(a=>a.id===id)?.name || 'Archived account';
+  const selectedSpending=homeSpending(homeReport?.report,reimbursementMode,
+    Math.floor(homeMonth/12),homeMonth%12+1,spendingBlocked);
+  const displayedSpending=spendingDisplay(selectedSpending,hidden,currency);
+  const monthLabel=new Date(Date.UTC(Math.floor(homeMonth/12),homeMonth%12,1))
+    .toLocaleDateString('en-IN',{month:'long',year:'numeric',timeZone:'UTC'});
   return <>
     <View style={s.card}>
       <View pointerEvents="none" style={StyleSheet.absoluteFill}>
@@ -110,6 +118,23 @@ function Home({currency,data, hidden, hide, start, busy,viewActivity,manageRates
           disabled={busy || (type==='TRANSFER' && data.accounts.length<2)} onPress={()=>start(type)}>
           <Feather name={icon} size={19} color={color}/><Text style={s.title}>{label}</Text>
         </Button>)}
+    </View>}
+    {showSpending && <View style={[s.item,{backgroundColor:palette.surface,borderWidth:1,
+      borderColor:palette.border,borderRadius:16,paddingHorizontal:16,paddingVertical:14,marginBottom:19}]}>
+      <Text style={s.title}>This month · {monthLabel}</Text>
+      {selectedSpending ? <>
+        <Text style={s.muted}>{selectedSpending.title} · {currency}</Text>
+        <Text accessibilityLabel={displayedSpending.label}
+          style={[s.section,{marginTop:5}]}>{displayedSpending.text}</Text>
+        <Text style={s.muted}>{selectedSpending.explanation}</Text>
+      </> : <Text accessibilityLiveRegion="polite" style={s.muted}>
+        {spendingPending?'Sync pending entries to see current spending.':
+          spendingBlocked||homeReport?.status==='unavailable'?'Monthly spending unavailable. Refresh when connected.':
+          'Loading monthly spending…'}
+      </Text>}
+      <Button label="Open monthly report" style={s.link} disabled={busy} onPress={openReport}>
+        <Text style={s.linkText}>Open monthly report</Text>
+      </Button>
     </View>}
     <View style={spread}>
       <Text style={s.section}>Accounts</Text>
@@ -177,6 +202,9 @@ export default function Connected({practice}) {
   const [editing,setEditing]=useState(false);
   const [restoring,setRestoring]=useState(fourth);
   const currency=profile?.currency || 'INR';
+  const [homeMonth,setHomeMonth]=useState(monthNow);
+  const [homeReport,setHomeReport]=useState(null);
+  const [homeRefresh,setHomeRefresh]=useState(0);
   async function enter(session) {
     setToken(session);viewSession.current=session;
     if(offlineLesson) {
@@ -221,6 +249,34 @@ export default function Connected({practice}) {
   const [error,setError] = useState('');
   const [busy,setBusy] = useState(false);
   const lock = useRef(false);
+  const pendingForHome=!!cache?.pending?.length;
+  const offlineForHome=offlineLesson && (syncStatus.startsWith('Offline') ||
+    syncStatus.startsWith('Sync paused') || syncStatus==='Saved balances available offline');
+  useEffect(()=>{
+    const check=()=>setHomeMonth(monthNow());
+    const timer=setInterval(check,60000);
+    const listener=AppState.addEventListener('change',state=>{if(state==='active')check();});
+    return ()=>{clearInterval(timer);listener.remove();};
+  },[]);
+  useEffect(()=>{
+    if(!token || tab!=='Home')return;
+    const timer=setInterval(()=>setHomeRefresh(value=>value+1),60000);
+    return ()=>clearInterval(timer);
+  },[token,tab]);
+  useEffect(()=>{
+    if(!token || !profile?.onboarded || !data || tab!=='Home' || management || editing)return;
+    if(pendingForHome || offlineForHome){
+      setHomeReport({status:pendingForHome?'pending':'unavailable',report:null});return;
+    }
+    let active=true;
+    setHomeReport({status:'loading',report:null});
+    api.request('analytics/report?year='+Math.floor(homeMonth/12)+'&month='+(homeMonth%12+1),token)
+      .then(report=>{if(active && viewSession.current===token)setHomeReport({status:'ready',report});})
+      .catch(()=>{if(active && viewSession.current===token)
+        setHomeReport({status:'unavailable',report:null});});
+    return ()=>{active=false;};
+  },[token,profile?.onboarded,profile?.reimbursementMode,!!data,tab,management,editing,
+    pendingForHome,offlineForHome,homeMonth,homeRefresh]);
   useEffect(()=>{
     if(!fourth || !token || Platform.OS==='web') return;
     let active=true;
@@ -236,6 +292,7 @@ export default function Connected({practice}) {
 
   function clear() {
     viewSession.current=null;setCache(null);setPlans([]);
+    setHomeReport(null);
     setTab('Home');setManagement(null);setProfile(null);setEditing(false);setToken(null); setData(null); setForm(null); setLegacyEmail(''); setLinked(false); setLinking(false); hide(false);
   }
   async function run(action) {
@@ -347,7 +404,7 @@ export default function Connected({practice}) {
       }
     }
     setForm(null); setData(null);
-    try {setData(await loadDashboard(token));}
+    try {setData(await loadDashboard(token));setHomeRefresh(value=>value+1);}
     catch (e) {
       if (e.status===401) throw e;
       throw new Error('Saved. Refresh the dashboard to load your updated balance.');
@@ -367,8 +424,9 @@ export default function Connected({practice}) {
     if(tab==='Activity') setTab('Home');
   }
   async function refreshDashboard() {
-    if(offlineLesson && cache) return syncOffline();
+    if(offlineLesson && cache) {await syncOffline();setHomeRefresh(value=>value+1);return;}
     setData(await loadDashboard(token));
+    setHomeRefresh(value=>value+1);
   }
   async function syncOffline() {
     const session=viewSession.current;
@@ -549,7 +607,11 @@ export default function Connected({practice}) {
         {linked && <Text style={{color:green}}>Linked. Next time, sign in with an email code.</Text>}
         {!fiveTabs && <View>{['Accounts','Transactions','Budgets','Report','Groups'].map(section=>
           <Button key={section} label={section} disabled={busy} style={s.link} onPress={()=>openSection(section)}><Text style={s.linkText}>{section}</Text></Button>)}</View>}
-        <Home {...{currency,data,hidden,hide,start,busy}} viewActivity={()=>chooseTab('Activity')} manageRates={()=>setManagement('Rates')}/>
+        <Home {...{currency,data,hidden,hide,start,busy}} viewActivity={()=>chooseTab('Activity')}
+          manageRates={()=>setManagement('Rates')} openReport={()=>setManagement('Report')}
+          reimbursementMode={profile?.reimbursementMode||'CASH_BASED'}
+          homeReport={homeReport} homeMonth={homeMonth} showSpending={fourth&&!!profile?.onboarded}
+          spendingBlocked={pendingForHome||offlineForHome} spendingPending={pendingForHome}/>
       </> :
         <Button label="Reload dashboard" style={s.primary} disabled={busy} onPress={()=>run(refreshDashboard)}>
           <Text style={s.primaryText}>{busy?'Loading…':'Reload dashboard'}</Text>

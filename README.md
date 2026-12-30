@@ -1,5 +1,7 @@
 # Dhan Folio · Lesson 11
 
+[Home spending summary](learning/22-home-spending-summary.md) follows the selected cash or personal-share preference using the monthly report.
+
 [Start with the local preview handoff](learning/local-handoff.md). Use fictional data; device and hosted checks are still pending.
 
 [Partial group repayment from recorded cash](learning/21-partial-reimbursement-cash.md) explains the latest shared-expense workflow.
