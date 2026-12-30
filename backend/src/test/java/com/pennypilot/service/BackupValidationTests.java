@@ -258,6 +258,25 @@ class BackupValidationTests {
         rows(valid,"recurringOccurrences").get(0).put("action","SKIP");
         assertThrows(ResponseStatusException.class,()->restorable(valid));
     }
+    @Test void recurringSuccessorRequiresPausedPredecessorAndValidNonoverlappingLink(){
+        var valid=core();valid.put("version",12);
+        for(var row:rows(valid,"transactions"))for(String field:List.of("native_amount","native_currency","ledger_per_native","conversion_date"))row.put(field,null);
+        rows(valid,"refunds").getFirst().put("native_amount",null);
+        var old=new LinkedHashMap<String,Object>(Map.ofEntries(Map.entry("id",6),Map.entry("title","Old fictional bill"),
+                Map.entry("type","EXPENSE"),Map.entry("amount","2.00"),Map.entry("source_id",1),
+                Map.entry("first_date","2026-12-29"),Map.entry("next_date","2026-12-30"),
+                Map.entry("frequency","DAILY"),Map.entry("reminder_days",0),Map.entry("auto_post",false),Map.entry("paused",true)));
+        var next=new LinkedHashMap<String,Object>(old);next.put("id",7);next.put("title","New fictional bill");
+        next.put("first_date","2026-12-30");next.put("replaces_plan_id",6);
+        rows(valid,"recurringPlans").add(old);rows(valid,"recurringPlans").add(next);
+        rows(valid,"recurringOccurrences").add(new LinkedHashMap<>(Map.of("plan_id",6,"due_date","2026-12-29","action","SKIP")));
+        assertDoesNotThrow(()->restorable(valid));
+        next.put("first_date","2026-12-29");assertThrows(ResponseStatusException.class,()->restorable(valid));
+        next.put("first_date","2026-12-30");old.put("paused",false);
+        assertThrows(ResponseStatusException.class,()->restorable(valid));
+        old.put("paused",true);next.put("replaces_plan_id",7);
+        assertThrows(ResponseStatusException.class,()->restorable(valid));
+    }
     @Test void receiptAndStatementMarkerRequireOwnedValidTransactionLinks() throws Exception {
         var valid=core();var png=new ByteArrayOutputStream();
         ImageIO.write(new BufferedImage(1,1,BufferedImage.TYPE_INT_RGB),"png",png);

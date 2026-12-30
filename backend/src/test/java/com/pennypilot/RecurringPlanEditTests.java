@@ -73,4 +73,35 @@ class RecurringPlanEditTests extends MySqlIntegrationTest {
         status(409,()->service.create(owner,input));
         assertTrue(service.list(owner).isEmpty());
     }
+    @Test void successorPreservesHistoryAndCannotResumeOrDuplicateOldPlan(){
+        LocalDate today=LocalDate.now(RecurringService.ZONE),yesterday=today.minusDays(1);
+        var original=new RecurringService.Input(UUID.randomUUID(),"Old bill",TransactionType.EXPENSE,
+                new BigDecimal("5.00"),account,null,null,yesterday,"DAILY",0,false);
+        long old=service.create(owner,original).id();
+        service.act(owner,old,yesterday,"SKIP");
+        service.pause(owner,old,true);
+        var replacement=new RecurringService.Input(UUID.randomUUID(),"New bill",TransactionType.EXPENSE,
+                new BigDecimal("7.00"),account,null,null,today,"DAILY",0,true);
+        status(404,()->service.succeed(other,old,0,replacement));
+        status(409,()->service.succeed(owner,old,1,replacement));
+        status(400,()->service.succeed(owner,old,0,new RecurringService.Input(UUID.randomUUID(),"Early",
+                TransactionType.EXPENSE,new BigDecimal("7.00"),account,null,null,yesterday,"DAILY",0,false)));
+        var next=service.succeed(owner,old,0,replacement);
+        assertTrue(next.paused());assertEquals(old,next.replacesPlanId());
+        assertEquals(next.id(),service.succeed(owner,old,0,replacement).id());
+        status(409,()->service.succeed(owner,old,0,new RecurringService.Input(replacement.clientRequestId(),"Changed replay",
+                TransactionType.EXPENSE,new BigDecimal("7.00"),account,null,null,today,"DAILY",0,true)));
+        status(409,()->service.succeed(owner,old,0,new RecurringService.Input(UUID.randomUUID(),"Second",
+                TransactionType.EXPENSE,new BigDecimal("8.00"),account,null,null,today,"DAILY",0,false)));
+        status(409,()->service.pause(owner,old,false));
+        assertEquals("100.00",jdbc.sql("SELECT balance FROM accounts WHERE id=:id").param("id",account)
+                .query(BigDecimal.class).single().setScale(2).toPlainString());
+        assertEquals("SKIP",service.history(owner,old).getFirst().action());
+        service.pause(owner,next.id(),false);
+        var recorded=service.act(owner,next.id(),today,"RECORD");
+        assertNotNull(recorded.transactionId());
+        assertEquals(recorded.transactionId(),service.act(owner,next.id(),today,"RECORD").transactionId());
+        assertEquals("93.00",jdbc.sql("SELECT balance FROM accounts WHERE id=:id").param("id",account)
+                .query(BigDecimal.class).single().setScale(2).toPlainString());
+    }
 }

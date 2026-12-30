@@ -169,7 +169,7 @@ class SecurityIntegrationTests extends MySqlIntegrationTest {
         var exported=call("GET","/api/privacy/export",bearer(token),null);
         assertEquals(200,exported.statusCode());assertTrue(exported.headers().firstValue("Content-Disposition").orElse("").contains("attachment"));
         assertEquals("no-store",exported.headers().firstValue("Cache-Control").orElse(""));
-        var data=body(exported);assertEquals(11,data.get("version").asInt());
+        var data=body(exported);assertEquals(12,data.get("version").asInt());
         assertEquals(owner.getEmail(),data.get("profile").get("email").asText());
         assertEquals(1,data.get("accounts").size());assertEquals(1,data.get("transactions").size());
         assertEquals(1,data.get("refunds").size());assertEquals(1,data.get("budgets").size());
@@ -273,13 +273,16 @@ class SecurityIntegrationTests extends MySqlIntegrationTest {
         jdbc.sql("INSERT INTO fx_transfers(user_id,source_account_id,destination_account_id,request_id,fingerprint,source_currency,destination_currency,source_amount,destination_amount,rate,source_fee,rate_source,created_at) VALUES(:user,:source,:destination,:key,:fingerprint,'INR','USD',20,10,0.5,1,'MANUAL',UTC_TIMESTAMP(6))")
                 .param("user",owner.getId()).param("source",account).param("destination",foreignAccount)
                 .param("key",UUID.randomUUID().toString()).param("fingerprint","d".repeat(64)).update();
-        jdbc.sql("INSERT INTO recurring_plans(user_id,client_id,fingerprint,title,type,amount,source_id,first_date,next_date,frequency,reminder_days,auto_post,paused) VALUES(:user,:key,:fingerprint,'Fictional reminder','EXPENSE',5,:account,CURDATE(),DATE_ADD(CURDATE(),INTERVAL 1 DAY),'DAILY',1,0,0)")
+        jdbc.sql("INSERT INTO recurring_plans(user_id,client_id,fingerprint,title,type,amount,source_id,first_date,next_date,frequency,reminder_days,auto_post,paused) VALUES(:user,:key,:fingerprint,'Fictional reminder','EXPENSE',5,:account,CURDATE(),DATE_ADD(CURDATE(),INTERVAL 1 DAY),'DAILY',1,0,1)")
                 .param("user",owner.getId()).param("key",UUID.randomUUID().toString())
                 .param("fingerprint","e".repeat(64)).param("account",account).update();
         long originalPlan=jdbc.sql("SELECT id FROM recurring_plans WHERE user_id=:user")
                 .param("user",owner.getId()).query(Long.class).single();
         jdbc.sql("INSERT INTO recurring_occurrences(plan_id,due_date,action) VALUES(:plan,CURDATE(),'SKIP')")
                 .param("plan",originalPlan).update();
+        jdbc.sql("INSERT INTO recurring_plans(user_id,client_id,fingerprint,title,type,amount,source_id,first_date,next_date,frequency,reminder_days,auto_post,paused,replaces_plan_id) VALUES(:user,:key,:fingerprint,'Fictional successor','EXPENSE',6,:account,DATE_ADD(CURDATE(),INTERVAL 1 DAY),DATE_ADD(CURDATE(),INTERVAL 1 DAY),'DAILY',1,0,1,:old)")
+                .param("user",owner.getId()).param("key",UUID.randomUUID().toString())
+                .param("fingerprint","z".repeat(64)).param("account",account).param("old",originalPlan).update();
         var receiptPng=new java.io.ByteArrayOutputStream();
         javax.imageio.ImageIO.write(new java.awt.image.BufferedImage(1,1,java.awt.image.BufferedImage.TYPE_INT_RGB),"png",receiptPng);
         jdbc.sql("INSERT INTO receipt_attachments(transaction_id,media_type,image) VALUES(:transaction,'image/png',:image)")
@@ -305,6 +308,7 @@ class SecurityIntegrationTests extends MySqlIntegrationTest {
         jdbc.sql("DELETE FROM loan_events WHERE user_id=:user").param("user",owner.getId()).update();
         jdbc.sql("DELETE FROM loans WHERE user_id=:user").param("user",owner.getId()).update();
         jdbc.sql("DELETE FROM recurring_occurrences WHERE plan_id=:plan").param("plan",originalPlan).update();
+        jdbc.sql("UPDATE recurring_plans SET replaces_plan_id=NULL WHERE user_id=:user").param("user",owner.getId()).update();
         jdbc.sql("DELETE FROM recurring_plans WHERE user_id=:user").param("user",owner.getId()).update();
         jdbc.sql("DELETE FROM fx_transfers WHERE user_id=:user").param("user",owner.getId()).update();
         jdbc.sql("DELETE FROM fx_valuation_rates WHERE user_id=:user").param("user",owner.getId()).update();
@@ -364,6 +368,8 @@ class SecurityIntegrationTests extends MySqlIntegrationTest {
         assertEquals(1,jdbc.sql("SELECT COUNT(*) FROM fx_valuation_rates WHERE user_id=:user AND currency='USD' AND ledger_currency='INR' AND ledger_per_unit=83.123456789012")
                 .param("user",owner.getId()).query(Integer.class).single());
         assertEquals(1,jdbc.sql("SELECT COUNT(*) FROM recurring_occurrences o JOIN recurring_plans p ON p.id=o.plan_id WHERE p.user_id=:user AND p.source_id=:account AND o.action='SKIP'")
+                .param("user",owner.getId()).param("account",restoredAccount).query(Integer.class).single());
+        assertEquals(1,jdbc.sql("SELECT COUNT(*) FROM recurring_plans s JOIN recurring_plans p ON p.id=s.replaces_plan_id WHERE s.user_id=:user AND p.user_id=:user AND p.title='Fictional reminder' AND s.title='Fictional successor' AND s.source_id=:account")
                 .param("user",owner.getId()).param("account",restoredAccount).query(Integer.class).single());
         long restoredTransaction=jdbc.sql("SELECT id FROM transactions WHERE user_id=:user")
                 .param("user",owner.getId()).query(Long.class).single();

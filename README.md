@@ -26,7 +26,7 @@
 
 [Review a direction-marked statement](learning/30-direction-marked-statements.md) explains explicit amount and DR/CR column mapping.
 
-[Correct an upcoming recurring plan](learning/31-recurring-plan-correction.md) explains paused, revision-checked edits before any occurrence history.
+[Correct an upcoming recurring plan](learning/31-recurring-plan-correction.md) explains paused, revision-checked edits before any occurrence history. [Replace a recurring plan with history](learning/32-recurring-plan-successor.md) explains the reviewed successor flow.
 
 [Select an encrypted backup file on Android](learning/28-backup-file-restore.md) explains the guarded local preview and restore confirmation.
 

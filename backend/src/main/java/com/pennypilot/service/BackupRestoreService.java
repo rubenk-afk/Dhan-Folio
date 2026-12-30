@@ -56,7 +56,7 @@ public class BackupRestoreService {
                     "destination_currency","source_amount","destination_amount","rate","source_fee","rate_source","created_at")),
             Map.entry("valuationRates",Set.of("id","currency","ledger_currency","ledger_per_unit","rate_date","created_at")),
             Map.entry("recurringPlans",Set.of("id","title","type","amount","source_id","destination_id","category_id",
-                    "first_date","next_date","frequency","reminder_days","auto_post","paused","last_error")),
+                    "first_date","next_date","frequency","reminder_days","auto_post","paused","last_error","replaces_plan_id")),
             Map.entry("recurringOccurrences",Set.of("plan_id","due_date","action","transaction_id")),
             Map.entry("friends",Set.of("id","name","email","phone","archived","created_at","updated_at")),
             Map.entry("groups",Set.of("id","name","description","archived","created_at","updated_at")),
@@ -170,7 +170,7 @@ public class BackupRestoreService {
     static void validateRestorable(JsonNode root){
         EncryptedBackupService.validate(root);
         int version=root.path("version").asInt();
-        if(version!=4 && version!=5 && version!=6 && version!=7 && version!=8 && version!=9 && version!=10 && version!=11)throw conflict("This older backup has incomplete duplicate or timestamp history; create a fresh backup before restoring");
+        if(version!=4 && version!=5 && version!=6 && version!=7 && version!=8 && version!=9 && version!=10 && version!=11 && version!=12)throw conflict("This older backup has incomplete duplicate or timestamp history; create a fresh backup before restoring");
         Set<String> rootFields=new HashSet<>(Set.of("format","version","exportedAt","profile"));
         rootFields.addAll(Set.of(SECTIONS));
         if(!rootFields.containsAll(root.propertyNames()))throw conflict("Backup has fields this restore version does not understand");
@@ -404,6 +404,22 @@ public class BackupRestoreService {
             oneOf(string(row,"frequency",8,false),"recurring frequency",Set.of("DAILY","WEEKLY","MONTHLY","YEARLY"));
             int days=integer(row,"reminder_days");if(days<0 || days>7)throw invalid("Invalid recurring reminder days");
             bool(row,"auto_post");bool(row,"paused");string(row,"last_error",255,true);plans.put(plan,row);
+        }
+        Set<Long> replaced=new HashSet<>();
+        for(JsonNode row:root.path("recurringPlans")){
+            Long predecessor=optionalId(row,"replaces_plan_id");
+            if(predecessor==null)continue;
+            long id=id(row,"id");JsonNode old=plans.get(predecessor);
+            boolean oldHasHistory=false;
+            for(JsonNode occurrence:root.path("recurringOccurrences"))
+                if(occurrence.path("plan_id").asLong()==predecessor){oldHasHistory=true;break;}
+            if(version<12 || old==null || predecessor==id || !replaced.add(predecessor) ||
+                    !bool(old,"paused") || !oldHasHistory ||
+                    date(row,"first_date",false).before(date(old,"next_date",false)))
+                throw invalid("Invalid recurring successor link");
+            Set<Long> seen=new HashSet<>(Set.of(id));Long cursor=predecessor;
+            while(cursor!=null){if(!seen.add(cursor))throw invalid("Cyclic recurring successor link");
+                cursor=optionalId(plans.get(cursor),"replaces_plan_id");}
         }
         Map<Long,LocalDate> nextDue=new HashMap<>();Set<Long> recordedTransactions=new HashSet<>();
         for(var entry:plans.entrySet())nextDue.put(entry.getKey(),date(entry.getValue(),"first_date",false).toLocalDate());
@@ -767,6 +783,10 @@ public class BackupRestoreService {
                     .param("error",string(row,"last_error",255,true)).update();
             plans.put(id(row,"id"),lastId());
         }
+        for(JsonNode row:snapshot.path("recurringPlans"))if(optionalId(row,"replaces_plan_id")!=null)
+            jdbc.sql("UPDATE recurring_plans SET replaces_plan_id=:old WHERE user_id=:user AND id=:new")
+                    .param("old",mapped(plans,optionalId(row,"replaces_plan_id")))
+                    .param("user",user).param("new",mapped(plans,id(row,"id"))).update();
         for(JsonNode row:snapshot.path("recurringOccurrences"))jdbc.sql("INSERT INTO recurring_occurrences(plan_id,due_date,action,transaction_id) VALUES(:plan,:due,:action,:transaction)")
                 .param("plan",mapped(plans,id(row,"plan_id"))).param("due",date(row,"due_date",false))
                 .param("action",string(row,"action",6,false))

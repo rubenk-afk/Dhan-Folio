@@ -22,6 +22,11 @@ public class RecurringController {
                                                            @Valid @RequestBody RecurringService.EditInput input) {
         return service.edit((Long)auth.getPrincipal(),id,input);
     }
+    public record Successor(@NotNull @Min(0) Integer expectedRevision,@Valid @NotNull RecurringService.Input plan) {}
+    @PostMapping("/{id}/successor") public RecurringService.Plan succeed(Authentication auth,@PathVariable long id,
+                                                               @Valid @RequestBody Successor input) {
+        return service.succeed((Long)auth.getPrincipal(),id,input.expectedRevision(),input.plan());
+    }
     public record Pause(@NotNull Boolean paused) {}
     @PatchMapping("/{id}") public RecurringService.Plan pause(Authentication auth,@PathVariable long id,@Valid @RequestBody Pause input) {
         return service.pause((Long)auth.getPrincipal(),id,input.paused());

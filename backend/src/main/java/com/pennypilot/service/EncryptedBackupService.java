@@ -42,7 +42,7 @@ public class EncryptedBackupService {
             Map.entry("loanEvents",Map.of("loan_id","loans","account_id","accounts","reverses_event_id","loanEvents")),
             Map.entry("savingsGoals",Map.of("account_id","accounts")),
             Map.entry("currencyTransfers",Map.of("source_account_id","accounts","destination_account_id","accounts")),
-            Map.entry("recurringPlans",Map.of("source_id","accounts","destination_id","accounts","category_id","categories")),
+            Map.entry("recurringPlans",Map.of("source_id","accounts","destination_id","accounts","category_id","categories","replaces_plan_id","recurringPlans")),
             Map.entry("recurringOccurrences",Map.of("plan_id","recurringPlans","transaction_id","transactions")),
             Map.entry("groupMembers",Map.of("group_id","groups","friend_id","friends")),
             Map.entry("sharedExpenses",Map.of("group_id","groups","paid_by_friend_id","friends","source_transaction_id","transactions","category_id","categories")),
@@ -137,7 +137,7 @@ public class EncryptedBackupService {
                 (root.path("version").asInt()!=1 && root.path("version").asInt()!=2 &&
                         root.path("version").asInt()!=3 && root.path("version").asInt()!=4 &&
                         root.path("version").asInt()!=5 && root.path("version").asInt()!=6 && root.path("version").asInt()!=7 &&
-                        (root.path("version").asInt()!=8 && root.path("version").asInt()!=9 && root.path("version").asInt()!=10 && root.path("version").asInt()!=11)) ||
+                        (root.path("version").asInt()!=8 && root.path("version").asInt()!=9 && root.path("version").asInt()!=10 && root.path("version").asInt()!=11 && root.path("version").asInt()!=12)) ||
                 !root.path("profile").isObject() ||
                 root.path("profile").path("email").asText().isBlank() || root.path("exportedAt").asText().isBlank())throw bad();
         try{Instant.parse(root.path("exportedAt").asText());}catch(Exception invalid){throw bad();}

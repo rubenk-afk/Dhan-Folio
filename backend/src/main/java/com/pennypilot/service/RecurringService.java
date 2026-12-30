@@ -47,7 +47,8 @@ public class RecurringService {
     public record Plan(long id, String title, String type, String amount, Long sourceAccountId,
                        Long destinationAccountId, Long categoryId, LocalDate firstDate, LocalDate nextDate,
                        String frequency, int reminderDays, boolean autoPost, boolean paused, String lastError,
-                       boolean reminderDue, boolean due,int revision,boolean editable) {}
+                       boolean reminderDue, boolean due,int revision,boolean editable,
+                       Long replacesPlanId,Long successorPlanId,boolean canSucceed) {}
     public record Occurrence(LocalDate date, String action, Long transactionId) {}
 
     private void lock(long user) {
@@ -64,15 +65,19 @@ public class RecurringService {
                 r.getDate("first_date").toLocalDate(),next,r.getString("frequency"),r.getInt("reminder_days"),
                 r.getBoolean("auto_post"),paused,r.getString("last_error"),
                 !paused && !next.minusDays(r.getInt("reminder_days")).isAfter(today),!paused && !next.isAfter(today),
-                r.getInt("revision"),paused && !r.getBoolean("has_history"));
+                r.getInt("revision"),paused && !r.getBoolean("has_history"),
+                r.getObject("replaces_plan_id",Long.class),r.getObject("successor_id",Long.class),
+                paused && r.getBoolean("has_history") && r.getObject("successor_id")==null);
     }
     public List<Plan> list(long user) {
-        return jdbc.sql("SELECT p.*,EXISTS(SELECT 1 FROM recurring_occurrences o WHERE o.plan_id=p.id) AS has_history " +
+        return jdbc.sql("SELECT p.*,EXISTS(SELECT 1 FROM recurring_occurrences o WHERE o.plan_id=p.id) AS has_history, " +
+                        "(SELECT s.id FROM recurring_plans s WHERE s.replaces_plan_id=p.id) AS successor_id " +
                         "FROM recurring_plans p WHERE p.user_id=:user ORDER BY p.next_date,p.id")
                 .param("user",user).query(this::map).list();
     }
     private Plan get(long user,long id) {
-        return jdbc.sql("SELECT p.*,EXISTS(SELECT 1 FROM recurring_occurrences o WHERE o.plan_id=p.id) AS has_history " +
+        return jdbc.sql("SELECT p.*,EXISTS(SELECT 1 FROM recurring_occurrences o WHERE o.plan_id=p.id) AS has_history, " +
+                        "(SELECT s.id FROM recurring_plans s WHERE s.replaces_plan_id=p.id) AS successor_id " +
                         "FROM recurring_plans p WHERE p.user_id=:user AND p.id=:id")
                 .param("user",user).param("id",id).query(this::map).optional()
                 .orElseThrow(()->new ResponseStatusException(HttpStatus.NOT_FOUND));
@@ -150,8 +155,35 @@ public class RecurringService {
         return get(user,id);
     }
     @Transactional
+    public Plan succeed(long user,long id,int expectedRevision,Input input) {
+        lock(user);
+        Plan old=get(user,id);
+        String fingerprint=RequestFingerprint.of(input.title().strip(),input.type(),input.amount().setScale(2),
+                input.sourceAccountId(),input.destinationAccountId(),input.categoryId(),input.firstDate(),
+                input.frequency(),input.reminderDays(),input.autoPost());
+        var replay=jdbc.sql("SELECT id,fingerprint,replaces_plan_id FROM recurring_plans WHERE user_id=:user AND client_id=:client")
+                .param("user",user).param("client",input.clientRequestId().toString())
+                .query((r,n)->new Object[]{r.getLong(1),r.getString(2),r.getObject(3,Long.class)}).optional();
+        if(replay.isPresent()) {
+            Object[] saved=replay.get();
+            if(!fingerprint.equals(saved[1]) || !Objects.equals(id,saved[2]))throw conflict("This request already has saved details.");
+            return get(user,(long)saved[0]);
+        }
+        if(expectedRevision!=old.revision())throw conflict("Plan changed; refresh before replacing it.");
+        if(!old.canSucceed())throw conflict("Pause a plan with history before replacing it; each plan can have one successor.");
+        if(input.firstDate().isBefore(LocalDate.now(ZONE)) || input.firstDate().isBefore(old.nextDate()))
+            throw bad("The new first due date must be today or later, and no earlier than the old plan's next due date.");
+        Plan created=create(user,input);
+        jdbc.sql("UPDATE recurring_plans SET paused=TRUE,replaces_plan_id=:old WHERE user_id=:user AND id=:id")
+                .param("old",id).param("user",user).param("id",created.id()).update();
+        jdbc.sql("UPDATE recurring_plans SET revision=revision+1 WHERE user_id=:user AND id=:old")
+                .param("user",user).param("old",id).update();
+        return get(user,created.id());
+    }
+    @Transactional
     public Plan pause(long user,long id,boolean paused) {
-        lock(user);get(user,id);
+        lock(user);Plan plan=get(user,id);
+        if(!paused && plan.successorPlanId()!=null)throw conflict("This plan has been replaced and cannot resume.");
         jdbc.sql("UPDATE recurring_plans SET paused=:paused WHERE user_id=:user AND id=:id")
                 .param("paused",paused).param("user",user).param("id",id).update();
         return get(user,id);

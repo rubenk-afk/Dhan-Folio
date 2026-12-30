@@ -46,6 +46,7 @@ public class AccountDeletionService {
             "DELETE FROM fx_transfers WHERE user_id=:user",
             "DELETE FROM fx_valuation_rates WHERE user_id=:user",
             "DELETE FROM account_reconciliations WHERE account_id IN (SELECT id FROM accounts WHERE user_id=:user)",
+            "UPDATE recurring_plans SET replaces_plan_id=NULL WHERE user_id=:user",
             "DELETE FROM recurring_plans WHERE user_id=:user",
             "DELETE FROM transactions WHERE user_id=:user",
             "DELETE FROM friends WHERE owner_id=:user",

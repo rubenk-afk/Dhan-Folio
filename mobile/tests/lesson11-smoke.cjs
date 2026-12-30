@@ -76,6 +76,24 @@ async function main() {
   await request('recurring/'+recurring.id,'PUT',correction,409);
   assert.equal((await request('accounts')).find(account=>account.id===bank.id).exactBalance,'1000.00');
 
+  const today=new Intl.DateTimeFormat('en-CA',{timeZone:'Asia/Kolkata',year:'numeric',month:'2-digit',day:'2-digit'}).format(new Date());
+  const tomorrow=new Date(Date.parse(today+'T00:00:00Z')+86400000).toISOString().slice(0,10);
+  const historical=await request('recurring','POST',{clientRequestId:randomUUID(),title:'Fictional old rent',
+    type:'EXPENSE',amount:'2.00',sourceAccountId:bank.id,destinationAccountId:null,categoryId:null,
+    firstDate:today,frequency:'DAILY',reminderDays:0,autoPost:false});
+  await request('recurring/'+historical.id+'/occurrences','POST',{date:today,action:'SKIP'});
+  const paused=await request('recurring/'+historical.id,'PATCH',{paused:true});
+  assert.equal(paused.canSucceed,true);
+  const successorRequest={expectedRevision:paused.revision,plan:{clientRequestId:randomUUID(),
+    title:'Fictional new rent',type:'EXPENSE',amount:'3.00',sourceAccountId:bank.id,
+    destinationAccountId:null,categoryId:null,firstDate:tomorrow,frequency:'DAILY',reminderDays:0,autoPost:true}};
+  const successor=await request('recurring/'+historical.id+'/successor','POST',successorRequest);
+  assert.equal(successor.paused,true);assert.equal(successor.replacesPlanId,historical.id);
+  assert.equal((await request('recurring/'+historical.id+'/successor','POST',successorRequest)).id,successor.id);
+  await request('recurring/'+historical.id,'PATCH',{paused:false},409);
+  assert.equal((await request('recurring/'+historical.id+'/history'))[0].action,'SKIP');
+  assert.equal((await request('accounts')).find(account=>account.id===bank.id).exactBalance,'1000.00');
+
   const loanId = (await request('loans', 'POST', {
     requestId: randomUUID(), accountId: bank.id, direction: 'LENT',
     party: 'Fictional friend', amount: '100.00',
@@ -191,7 +209,7 @@ async function main() {
   assert.equal(backupPreview.restoreAvailable,false,'Nonempty fictional account must not be overwritten');
   await request('auth/logout', 'POST', {}, 204);
   await request('accounts', 'GET', undefined, 401);
-  console.log('Lesson 11 local fixture passed: email, onboarding, recurring correction, loan corrections, direction-marked statement, refunds, group allocation and encrypted backup preview.');
+  console.log('Lesson 11 local fixture passed: email, onboarding, recurring correction and successor, loan corrections, direction-marked statement, refunds, group allocation and encrypted backup preview.');
 }
 
 main().catch(error => { console.error(error.message); process.exitCode = 1; });
