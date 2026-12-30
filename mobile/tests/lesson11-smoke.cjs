@@ -3,6 +3,7 @@
 const assert = require('node:assert/strict');
 const {randomUUID} = require('node:crypto');
 const statement = require('../statementCsv');
+const {readPickedBackup}=require('../backupFile');
 
 const api = process.env.FOLIO_SMOKE_API || 'http://127.0.0.1:8092/api/';
 const inbox = process.env.FOLIO_SMOKE_INBOX || 'http://127.0.0.1:8025/api/v1/';
@@ -159,9 +160,22 @@ async function main() {
   await request(groupPath + '/settlements/' + first + '/cash-match', 'DELETE', undefined, 204);
   assert.equal((await request(groupPath + '/settlements/cash-allocation-totals'))[receipt], '15.00');
   assert.equal((await request('accounts')).find(account => account.id === bank.id).exactBalance, beforeAllocation);
+  await request('security/reauth','POST',{password});
+  const passphrase='fictional local recovery passphrase';
+  const encrypted=await request('privacy/backup','POST',{passphrase});
+  const fileText=JSON.stringify(encrypted);
+  const selectedBackup=await readPickedBackup({canceled:false,assets:[{
+    name:'fictional-backup.json',mimeType:'application/json',size:fileText.length,
+    file:{size:fileText.length,text:async()=>fileText},
+  }]},{web:true});
+  const backupPreview=await request('privacy/backup/preview','POST',{
+    passphrase,backup:JSON.parse(selectedBackup.text),
+  });
+  assert.equal(backupPreview.sourceEmail,email);
+  assert.equal(backupPreview.restoreAvailable,false,'Nonempty fictional account must not be overwritten');
   await request('auth/logout', 'POST', {}, 204);
   await request('accounts', 'GET', undefined, 401);
-  console.log('Lesson 11 local fixture passed: email, onboarding, loan reversal and opening correction, statement, foreign refunds and split cash allocation.');
+  console.log('Lesson 11 local fixture passed: email, onboarding, loan corrections, statement, refunds, group allocation and encrypted backup preview.');
 }
 
 main().catch(error => { console.error(error.message); process.exitCode = 1; });

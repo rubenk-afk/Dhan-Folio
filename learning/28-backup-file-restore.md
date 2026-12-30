@@ -1,0 +1,7 @@
+# Lesson 28: choose an encrypted backup file on Android
+
+Use only a disposable fictional account for this preview. Open **Profile → Personal details and security → Encrypted backup and restore**. On Android, choose **Choose encrypted backup file** and select a Dhan Folio `.json` backup of at most 40 MB. The app checks the local file size, text and encrypted-backup marker before loading it. Selection alone does not send or restore the file. You can clear the selection and use the earlier paste field for files under 2 MB.
+
+Verify your current session, enter the backup passphrase, then choose **Check backup and show restore preview**. Check the source email, creation date, section counts and any warning. Restore is offered only for a fresh, empty ledger with the same email and supported linked records. Reenter the passphrase, type `RESTORE MY EMPTY LEDGER`, and choose **Restore reviewed backup** only after checking the preview. The server validates the passphrase, integrity, owner, links and final balances and inserts supported records in one transaction; it does not merge with or overwrite an existing ledger.
+
+The web file chooser and encrypted backup download remain available. The Android selector uses the system document picker and a private local cache copy. It does not access bank data or make a payment. Automated tests cover local bounded file loading, malformed file rejection and the existing server backup preview with fictional data. A physical OnePlus selection and a disposable on-device restore still need verification.

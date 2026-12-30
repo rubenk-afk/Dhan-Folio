@@ -22,6 +22,8 @@
 
 [Select and review a statement CSV file](learning/27-csv-file-selection.md) explains bounded local file selection, explicit column mapping and the separate posting confirmation.
 
+[Select an encrypted backup file on Android](learning/28-backup-file-restore.md) explains the guarded local preview and restore confirmation.
+
 [Personal cost and statement comparison walkthrough](learning/16-personal-cost-and-csv.md) explains purchase-month share reporting, CSV paste review and ledger export.
 
 [Budget rollover and forecast walkthrough](learning/15-budget-rollover.md) covers custom dates, planned expenses and historical refunds.
@@ -124,7 +126,7 @@ The connected ledger records transfers between fictional accounts. It cannot sen
 
 ## Develop and test
 
-For the current Lesson 11 preview, start **Start Lesson 11.command** with a fictional lesson database, then run `cd mobile && node tests/lesson11-smoke.cjs` in another Terminal. This repeatable local check confirms email sign-in, onboarding, an older loan correction, mistaken opening cancellation, explicit mapped-statement posting, foreign refunds, replay protection, balances and logout; it does not test a physical phone or bank connection. [Local handoff](learning/local-handoff.md) has the exact preview steps.
+For the current Lesson 11 preview, start **Start Lesson 11.command** with a fictional lesson database, then run `cd mobile && node tests/lesson11-smoke.cjs` in another Terminal. This repeatable local check confirms email sign-in, onboarding, an older loan correction, mistaken opening cancellation, explicit mapped-statement posting, foreign refunds, encrypted backup preview, replay protection, balances and logout; it does not test a physical phone or bank connection. [Local handoff](learning/local-handoff.md) has the exact preview steps.
 
 The transaction smoke test below is specific to Lesson 2. Use the Auth smoke test at the top of this page for Lesson 3.
 

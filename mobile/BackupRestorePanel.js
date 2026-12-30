@@ -2,6 +2,9 @@ import React,{useState} from 'react';
 import {View,Platform,Share} from 'react-native';
 import {Text,TextInput,Button,useTheme} from './ui';
 import {request} from './api';
+import * as DocumentPicker from 'expo-document-picker';
+import {File} from 'expo-file-system';
+import {readPickedBackup} from './backupFile';
 
 export default function BackupRestorePanel({token,run,busy,onRestored}) {
   const {s}=useTheme();
@@ -20,6 +23,13 @@ export default function BackupRestorePanel({token,run,busy,onRestored}) {
     document.body.appendChild(a);a.click();a.remove();setTimeout(()=>URL.revokeObjectURL(url),1000);
   }
   function parsed(){try{return JSON.parse(encrypted);}catch{throw Error('The backup file is not valid JSON.');}}
+  async function chooseNativeBackup(){
+    const picked=await DocumentPicker.getDocumentAsync({type:'*/*',multiple:false,copyToCacheDirectory:true,base64:false});
+    if(picked.canceled)return;
+    setEncrypted('');setName('');setPreview(null);setConfirmation('');
+    const selected=await readPickedBackup(picked,{NativeFile:File});
+    setEncrypted(selected.text);setName(selected.name);
+  }
   return <>
     <Text style={s.heading}>Encrypted backup and restore</Text>
     <Text style={s.muted}>Keep the backup and passphrase separately. Restore works only for a fresh, empty ledger when every populated section is supported. It never merges into existing entries.</Text>
@@ -44,9 +54,12 @@ export default function BackupRestorePanel({token,run,busy,onRestored}) {
         if(file.size>40_000_000)throw Error('Choose a backup file smaller than 40 MB.');
         setEncrypted(await file.text());setName(file.name);setPreview(null);setConfirmation('');
       });};input.click();
-    }):<><Text style={s.muted}>On a phone, paste encrypted backup JSON for files under 2 MB. Use web for larger files.</Text>
-      <TextInput accessibilityLabel="Encrypted backup JSON" multiline style={[s.input,{minHeight:96}]} value={encrypted}
-        onChangeText={value=>{setEncrypted(value);setPreview(null);setConfirmation('');}} maxLength={2_000_000}/></>}
+    }):<>{action('Choose encrypted backup file',chooseNativeBackup)}
+      {!!name&&<><Text style={s.muted}>Selected backup · {name}. No data has been restored.</Text>
+        {action('Clear selected backup',()=>{setEncrypted('');setName('');setPreview(null);setConfirmation('');})}</>}
+      <Text style={s.muted}>Choose a local encrypted backup JSON file up to 40 MB, or paste JSON under 2 MB. File selection does not restore data.</Text>
+      {!name&&<TextInput accessibilityLabel="Encrypted backup JSON" multiline style={[s.input,{minHeight:96}]} value={encrypted}
+        onChangeText={value=>{setEncrypted(value);setPreview(null);setConfirmation('');}} maxLength={2_000_000}/>}</>}
     {action('Check backup and show restore preview',async()=>{
       const result=await request('privacy/backup/preview',token,{passphrase,backup:parsed()});
       setPreview(result);setPassphrase('');setConfirmation('');
