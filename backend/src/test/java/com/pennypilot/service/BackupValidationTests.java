@@ -115,6 +115,28 @@ class BackupValidationTests {
         var older=copy(data);older.put("version",12);rows(older,"statementPostedRows").get(0).remove("match_kind");
         assertDoesNotThrow(()->restorable(older));
     }
+    @Test void unlinkedStatementHistoryRestoresOnlyWithReviewedAuditFields(){
+        var data=core();data.put("version",14);
+        for(var entry:rows(data,"transactions"))for(String field:List.of("native_amount","native_currency","ledger_per_native","conversion_date"))
+            entry.put(field,null);
+        rows(data,"refunds").get(0).put("native_amount",null);
+        var row=new LinkedHashMap<String,Object>(Map.of("account_id",1,"row_hash","c".repeat(64),
+                "transaction_id",3,"created_at","2026-12-29T01:00:00Z","match_kind","UNLINKED",
+                "unlinked_at","2026-12-29T02:00:00Z","unlink_revision",0,
+                "unlink_request_id","11111111-1111-4111-8111-111111111111","unlink_note","Wrong match"));
+        rows(data,"statementPostedRows").add(row);
+        assertDoesNotThrow(()->restorable(data));
+        var noReason=copy(data);rows(noReason,"statementPostedRows").get(0).put("unlink_note",null);
+        assertThrows(ResponseStatusException.class,()->restorable(noReason));
+        var wrongId=copy(data);rows(wrongId,"statementPostedRows").get(0).put("unlink_request_id","not-a-uuid");
+        assertThrows(ResponseStatusException.class,()->restorable(wrongId));
+        var reversedTime=copy(data);rows(reversedTime,"statementPostedRows").get(0).put("unlinked_at","2026-12-28T02:00:00Z");
+        assertThrows(ResponseStatusException.class,()->restorable(reversedTime));
+        var activeWithHistory=copy(data);rows(activeWithHistory,"statementPostedRows").get(0).put("match_kind","MATCHED");
+        assertThrows(ResponseStatusException.class,()->restorable(activeWithHistory));
+        var old=copy(data);old.put("version",13);
+        assertThrows(ResponseStatusException.class,()->restorable(old));
+    }
     @Test void manualValuationRatesRequireVersionSevenValidPairAndDate(){
         var valid=core();valid.put("version",7);
         rows(valid,"valuationRates").add(new LinkedHashMap<>(Map.of("id",60,"currency","USD",

@@ -15,13 +15,14 @@ export default function StatementReview({token,run,busy,close,hidden}){
   const [account,setAccount]=useState(null),[input,setInput]=useState(''),[rows,setRows]=useState(null),[message,setMessage]=useState('');
   const [review,setReview]=useState(null),[selected,setSelected]=useState({}),[categoryByLine,setCategoryByLine]=useState({});
   const [matchReview,setMatchReview]=useState(null);
+  const [unmatchReview,setUnmatchReview]=useState(null),[unmatchNote,setUnmatchNote]=useState('');
   const [columns,setColumns]=useState(null),[mapping,setMapping]=useState(null),[mappedPreview,setMappedPreview]=useState(null);
   const [fileName,setFileName]=useState(null);
   const [actual,setActual]=useState(''),[note,setNote]=useState(''),[balanceReview,setBalanceReview]=useState(null);
   useEffect(()=>{if(!hidden)run(async()=>{const [a,t,c]=await Promise.all([request('accounts',token),request('transactions',token),request('categories',token)]);
     setAccounts(a);setTransactions(t);setCategories(c);setAccount(a[0]?.id??null);});},[hidden]);
   const action=(label,go,disabled=false)=><Button label={label} style={s.link} disabled={busy||disabled} onPress={go}><Text style={s.linkText}>{label}</Text></Button>;
-  function clearReview(){setRows(null);setReview(null);setSelected({});setCategoryByLine({});setMatchReview(null);setMessage('');}
+  function clearReview(){setRows(null);setReview(null);setSelected({});setCategoryByLine({});setMatchReview(null);setUnmatchReview(null);setUnmatchNote('');setMessage('');}
   async function chooseFile(){
     const picked=await DocumentPicker.getDocumentAsync({type:'*/*',multiple:false,copyToCacheDirectory:true,base64:false});
     if(picked.canceled)return;
@@ -49,7 +50,7 @@ export default function StatementReview({token,run,busy,close,hidden}){
         JSON.stringify(mappedPreview.mapping)!==JSON.stringify(mapping))
       throw Error('Review the column mapping again before comparing.');
     const result=await request('statements/review',token,{accountId:account,rows:statement.toReviewRows(input,mapping)});
-    setReview(result);setRows(result.rows);setSelected({});setCategoryByLine({});setMatchReview(null);
+    setReview(result);setRows(result.rows);setSelected({});setCategoryByLine({});setMatchReview(null);setUnmatchReview(null);setUnmatchNote('');
     setMessage('Server review only. Select unmatched rows below; nothing has been posted.');
   }
   async function postSelected(){
@@ -70,6 +71,15 @@ export default function StatementReview({token,run,busy,close,hidden}){
     setRows(rows.map(r=>r.line===matchReview.line?{...r,status:'ALREADY_MATCHED'}:r));
     setReview(null);setSelected({});setMatchReview(null);
     setMessage('Statement row matched to existing entry #'+result.transactionId+'. The account balance was not changed. Compare again for other rows.');
+  }
+  async function unmatchExisting(){
+    if(!review || !unmatchReview || !unmatchNote.trim())throw Error('Review one matched row and explain the correction first.');
+    const result=await request('statements/unmatch',token,{reviewToken:review.reviewToken,
+      line:unmatchReview.line,transactionId:unmatchReview.transactionId,
+      expectedRevision:unmatchReview.revision,requestId:unmatchReview.requestId,note:unmatchNote.trim()});
+    setRows(rows.map(r=>r.line===unmatchReview.line?{...r,status:'UNLINKED_REVIEW_REQUIRED'}:r));
+    setReview(null);setSelected({});setUnmatchReview(null);setUnmatchNote('');
+    setMessage('Link to entry #'+result.transactionId+' undone. The bank row remains blocked from posting and its history is retained. Compare again before taking any further action.');
   }
   async function exportCsv(){
     if(account==null)throw Error('Choose an account.');
@@ -164,12 +174,19 @@ export default function StatementReview({token,run,busy,close,hidden}){
         <Text style={s.muted}>{r.type} · {review?.accountName||accounts.find(a=>a.id===account)?.name} · {review?.currency||accounts.find(a=>a.id===account)?.currency}</Text>
         {review && r.status==='POSSIBLE_MATCH' && r.candidateTransactionId && <>
           <Text style={s.muted}>Possible ledger entry #{r.candidateTransactionId} · {r.candidateDescription||'No description'} · revision {r.candidateRevision}. The bank's wording may differ; check the real account before linking.</Text>
-          {action('Review match to existing entry #'+r.candidateTransactionId,()=>{setSelected({});setMatchReview({line:r.line,
+          {action('Review match to existing entry #'+r.candidateTransactionId,()=>{setSelected({});setUnmatchReview(null);setMatchReview({line:r.line,
             transactionId:r.candidateTransactionId,revision:r.candidateRevision,date:r.date,side:r.side,
             amount:r.amount,description:r.description,ledgerDescription:r.candidateDescription});})}
         </>}
+        {review && r.status==='ALREADY_MATCHED' && r.candidateTransactionId && <>
+          <Text style={s.muted}>Linked entry #{r.candidateTransactionId} · {r.candidateDescription||'No description'} · revision {r.candidateRevision}</Text>
+          {action('Review undo of match #'+r.candidateTransactionId,()=>{setSelected({});setMatchReview(null);setUnmatchNote('');
+            setUnmatchReview({line:r.line,transactionId:r.candidateTransactionId,revision:r.candidateRevision,
+              date:r.date,side:r.side,amount:r.amount,description:r.description,
+              ledgerDescription:r.candidateDescription,requestId:randomUUID()});})}
+        </>}
         {review && r.status==='UNMATCHED' && <>
-          {action(selected[r.line]?'✓ Selected for posting':'Select this unmatched row',()=>{setMatchReview(null);setSelected(previous=>({...previous,[r.line]:!previous[r.line]}));})}
+          {action(selected[r.line]?'✓ Selected for posting':'Select this unmatched row',()=>{setMatchReview(null);setUnmatchReview(null);setSelected(previous=>({...previous,[r.line]:!previous[r.line]}));})}
           {selected[r.line] && <><Text style={s.field}>Category · {r.type}</Text>
             {action(categoryByLine[r.line]==null?'✓ No category':'No category',()=>setCategoryByLine(previous=>({...previous,[r.line]:null})))}
             {categories.filter(c=>c.type===r.type && !c.archived).map(c=>
@@ -183,6 +200,15 @@ export default function StatementReview({token,run,busy,close,hidden}){
         <Text style={s.muted}>Existing ledger entry #{matchReview.transactionId}: {matchReview.ledgerDescription||'No description'}</Text>
         <Text style={s.warning}>Confirm only after checking the bank and ledger. This saves the row fingerprint and prevents duplicate import; it does not change the account balance.</Text>
         {action('Confirm match without posting',()=>run(matchExisting))}
+      </View>}
+      {review && unmatchReview && <View style={s.item}>
+        <Text style={s.title}>Review undo of statement match</Text>
+        <Text style={s.muted}>Bank row {unmatchReview.line}: {unmatchReview.date} · {unmatchReview.description} · {unmatchReview.side} {unmatchReview.amount}</Text>
+        <Text style={s.muted}>Previously linked entry #{unmatchReview.transactionId}: {unmatchReview.ledgerDescription||'No description'}</Text>
+        <TextInput accessibilityLabel="Reason for undoing statement match" style={s.input} value={unmatchNote}
+          onChangeText={setUnmatchNote} maxLength={255} placeholder="Why is this link incorrect?"/>
+        <Text style={s.warning}>Undo removes only the classification. It does not delete the entry, move money or release this bank row for automatic posting. The original fingerprint, transaction ID and your reason stay in history.</Text>
+        {action('Confirm undo without moving cash',()=>run(unmatchExisting),!unmatchNote.trim())}
       </View>}
       {review && Object.values(selected).filter(Boolean).length>0 && <View style={s.item}>
         <Text style={s.title}>Confirm {Object.values(selected).filter(Boolean).length} selected row(s)</Text>

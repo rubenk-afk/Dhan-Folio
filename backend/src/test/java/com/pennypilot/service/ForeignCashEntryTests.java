@@ -118,7 +118,7 @@ class ForeignCashEntryTests extends MySqlIntegrationTest {
         assertEquals("2.00",trashed.exactNativeAmount());
         var restore=new TransactionMutationRequest(trashed.revision(),UUID.randomUUID());
         transactions.restore(owner.getId(),id,restore);transactions.restore(owner.getId(),id,restore);balance(usd,"8.00");
-        var snapshot=exports.export(owner.getId());assertEquals(13,snapshot.get("version"));
+        var snapshot=exports.export(owner.getId());assertEquals(14,snapshot.get("version"));
         BackupRestoreService.validateRestorable(json.readTree(json.writeValueAsString(snapshot)));
         @SuppressWarnings("unchecked") var rows=(List<Map<String,Object>>)snapshot.get("transactions");
         rows.getFirst().put("native_amount","3.00");

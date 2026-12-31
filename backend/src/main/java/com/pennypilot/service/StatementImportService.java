@@ -40,7 +40,8 @@ public class StatementImportService {
     }
     public record InputRow(LocalDate date,String description,BigDecimal debit,BigDecimal credit){}
     public record Input(long accountId,List<InputRow> rows){}
-    private record Row(int line,LocalDate date,String description,String side,BigDecimal amount,String hash){}
+    private record Row(int line,LocalDate date,String description,String side,BigDecimal amount,String hash,
+                       String reviewedStatus){}
     public record ReviewedRow(int line,LocalDate date,String description,String side,String type,BigDecimal amount,
                               String status,Long candidateTransactionId,Long candidateRevision,String candidateDescription){}
     public record Preview(String reviewToken,long accountId,String accountName,String currency,List<ReviewedRow> rows,String message){}
@@ -50,7 +51,11 @@ public class StatementImportService {
     public record Result(String status,List<Posted> posted){}
     public record Match(String reviewToken,Integer line,Long transactionId,Long expectedRevision){}
     public record MatchResult(String status,long transactionId){}
+    public record Unmatch(String reviewToken,Integer line,Long transactionId,Long expectedRevision,
+                          UUID requestId,String note){}
+    public record UnmatchResult(String status,long transactionId){}
     private record Candidate(long id,long revision,String description,boolean claimed){}
+    private record Claim(long transactionId,String kind,String requestId,String note){}
     private record Account(long id,String name,String currency,String ledgerCurrency,boolean archived,String type){}
     private record Batch(long user,long account,String rowsJson,Instant expires,String selectionHash,String resultJson){}
     private static ResponseStatusException invalid(String reason){return new ResponseStatusException(HttpStatus.BAD_REQUEST,reason);}
@@ -85,7 +90,7 @@ public class StatementImportService {
         String side=input.debit()!=null?"DEBIT":"CREDIT";
         BigDecimal amount=validAmount(input.debit()!=null?input.debit():input.credit());
         String fingerprint=hash(input.date()+"|"+side+"|"+amount.toPlainString()+"|"+canonicalDescription(description));
-        return new Row(line,input.date(),description,side,amount,fingerprint);
+        return new Row(line,input.date(),description,side,amount,fingerprint,null);
     }
     private static String type(Row row){return "DEBIT".equals(row.side())?"EXPENSE":"INCOME";}
     private List<Row> readRows(String rowsJson){
@@ -93,10 +98,12 @@ public class StatementImportService {
             JsonNode root=json.readTree(rowsJson);
             if(!root.isArray() || root.size()>500)throw new IllegalStateException("Invalid saved statement rows");
             List<Row> rows=new ArrayList<>();
-            for(JsonNode node:root)rows.add(row(node.path("line").asInt(),new InputRow(
+            for(JsonNode node:root){Row parsed=row(node.path("line").asInt(),new InputRow(
                     LocalDate.parse(node.path("date").asText()),node.path("description").asText(),
                     "DEBIT".equals(node.path("side").asText())?new BigDecimal(node.path("amount").asText()):null,
-                    "CREDIT".equals(node.path("side").asText())?new BigDecimal(node.path("amount").asText()):null)));
+                    "CREDIT".equals(node.path("side").asText())?new BigDecimal(node.path("amount").asText()):null));
+                rows.add(new Row(parsed.line(),parsed.date(),parsed.description(),parsed.side(),parsed.amount(),
+                        parsed.hash(),node.path("reviewedStatus").asText(null)));}
             return rows;
         }catch(Exception invalid){throw new IllegalStateException("Stored statement review is invalid",invalid);}
     }
@@ -118,7 +125,11 @@ public class StatementImportService {
         if(frequencies.getOrDefault(matchKey(row),0)>1)return "AMBIGUOUS";
         String claimed=jdbc.sql("SELECT match_kind FROM statement_posted_rows WHERE user_id=:user AND account_id=:account AND row_hash=:hash")
                 .param("user",user).param("account",account).param("hash",row.hash()).query(String.class).optional().orElse(null);
-        if(claimed!=null)return "MATCHED".equals(claimed)?"ALREADY_MATCHED":"ALREADY_POSTED";
+        if(claimed!=null)return switch(claimed){
+            case "MATCHED" -> "ALREADY_MATCHED";
+            case "UNLINKED" -> "UNLINKED_REVIEW_REQUIRED";
+            default -> "ALREADY_POSTED";
+        };
         List<Candidate> matches=candidates(user,account,row);
         return matches.isEmpty()?"UNMATCHED":matches.size()==1 && !matches.getFirst().claimed()?"POSSIBLE_MATCH":"AMBIGUOUS";
     }
@@ -129,9 +140,17 @@ public class StatementImportService {
         Account account=account(user,input.accountId());supported(account);
         List<Row> rows=new ArrayList<>();for(int i=0;i<input.rows().size();i++)rows.add(row(i+2,input.rows().get(i)));
         Map<String,Integer> frequencies=frequencies(rows);
+        List<Row> savedRows=new ArrayList<>();
         List<ReviewedRow> reviewed=rows.stream().map(row->{
             String state=status(user,account.id(),row,frequencies);
-            Candidate candidate="POSSIBLE_MATCH".equals(state)?candidates(user,account.id(),row).getFirst():null;
+            savedRows.add(new Row(row.line(),row.date(),row.description(),row.side(),row.amount(),row.hash(),state));
+            Candidate candidate="POSSIBLE_MATCH".equals(state)?candidates(user,account.id(),row).getFirst():
+                    "ALREADY_MATCHED".equals(state)?jdbc.sql("SELECT t.id,t.revision,t.description,TRUE " +
+                            "FROM statement_posted_rows p JOIN transactions t ON t.id=p.transaction_id " +
+                            "WHERE p.user_id=:user AND p.account_id=:account AND p.row_hash=:hash AND t.user_id=:user")
+                            .param("user",user).param("account",account.id()).param("hash",row.hash())
+                            .query((rs,n)->new Candidate(rs.getLong(1),rs.getLong(2),rs.getString(3),true))
+                            .optional().orElse(null):null;
             return new ReviewedRow(row.line(),row.date(),row.description(),row.side(),type(row),row.amount(),state,
                     candidate==null?null:candidate.id(),candidate==null?null:candidate.revision(),
                     candidate==null?null:candidate.description());
@@ -141,7 +160,7 @@ public class StatementImportService {
                 .param("cutoff",Timestamp.from(Instant.now().minusSeconds(30L*86400))).update();
         jdbc.sql("INSERT INTO statement_reviews(user_id,account_id,token_hash,rows_json,expires_at) VALUES(:user,:account,:token,:rows,:expires)")
                 .param("user",user).param("account",account.id()).param("token",hash(token))
-                .param("rows",json.writeValueAsString(rows)).param("expires",Timestamp.from(Instant.now().plusSeconds(900))).update();
+                .param("rows",json.writeValueAsString(savedRows)).param("expires",Timestamp.from(Instant.now().plusSeconds(900))).update();
         return new Preview(token,account.id(),account.name(),account.currency(),reviewed,
                 "Only selected UNMATCHED rows can be posted. Matches, ambiguous rows and prior imports stay blocked.");
     }
@@ -178,6 +197,7 @@ public class StatementImportService {
         for(Selection choice:selected){
             Row row=byLine.get(choice.line());
             if(row==null || !type(row).equals(choice.type()))throw invalid("Statement row type or line changed");
+            if(!"UNMATCHED".equals(row.reviewedStatus()))throw conflict("Compare the unmatched row again before posting");
             if(!"UNMATCHED".equals(status(user,account.id(),row,frequencies)))
                 throw conflict("Statement row now matches or duplicates ledger history; review again");
             CreateTransactionRequest request=new CreateTransactionRequest();
@@ -224,6 +244,8 @@ public class StatementImportService {
         List<Row> rows=readRows(batch.rowsJson());
         Row row=rows.stream().filter(item->item.line()==input.line()).findFirst()
                 .orElseThrow(()->invalid("Statement row not found"));
+        if(!"POSSIBLE_MATCH".equals(row.reviewedStatus()))
+            throw conflict("Compare the possible match again before linking it");
         if(!"POSSIBLE_MATCH".equals(status(user,account.id(),row,frequencies(rows))))
             throw conflict("Statement row is no longer a unique possible match; compare again");
         List<Candidate> matches=candidates(user,account.id(),row);
@@ -235,6 +257,63 @@ public class StatementImportService {
                 .param("user",user).param("account",account.id()).param("hash",row.hash())
                 .param("transaction",input.transactionId()).update();
         MatchResult result=new MatchResult("MATCHED",input.transactionId());
+        jdbc.sql("UPDATE statement_reviews SET consumed_at=UTC_TIMESTAMP(6),selection_hash=:selection,result_json=:result WHERE token_hash=:token")
+                .param("selection",selectionHash).param("result",json.writeValueAsString(result))
+                .param("token",hash(input.reviewToken())).update();
+        return result;
+    }
+
+    /** Preserve the fingerprint and the original target as an audit tombstone; never move cash. */
+    @Transactional
+    public UnmatchResult unmatch(long user,Unmatch input){
+        if(input==null || input.reviewToken()==null || input.reviewToken().length()>100 ||
+                input.line()==null || input.line()<2 || input.transactionId()==null || input.transactionId()<=0 ||
+                input.expectedRevision()==null || input.expectedRevision()<0 || input.requestId()==null ||
+                input.note()==null || input.note().trim().isEmpty() || input.note().trim().length()>255)
+            throw invalid("Review one matched row and give a short reason for undoing it");
+        String note=input.note().trim();
+        jdbc.sql("SELECT id FROM users WHERE id=:user FOR UPDATE").param("user",user).query(Long.class)
+                .optional().orElseThrow(()->new ResponseStatusException(HttpStatus.UNAUTHORIZED));
+        Batch batch=jdbc.sql("SELECT user_id,account_id,rows_json,expires_at,selection_hash,result_json FROM statement_reviews WHERE token_hash=:token FOR UPDATE")
+                .param("token",hash(input.reviewToken())).query((rs,n)->new Batch(rs.getLong(1),rs.getLong(2),rs.getString(3),
+                        rs.getTimestamp(4).toInstant(),rs.getString(5),rs.getString(6))).optional()
+                .orElseThrow(()->conflict("Statement review expired or missing"));
+        if(batch.user()!=user)throw conflict("Statement review belongs to another account");
+        String selectionHash=hash("UNMATCH|"+input.line()+"|"+input.transactionId()+"|"+
+                input.expectedRevision()+"|"+input.requestId()+"|"+note);
+        if(batch.selectionHash()!=null){
+            if(!batch.selectionHash().equals(selectionHash))throw conflict("This review was already used differently");
+            return new UnmatchResult("ALREADY_UNLINKED",input.transactionId());
+        }
+        if(batch.expires().isBefore(Instant.now()))throw conflict("Statement review expired; compare again");
+        Account account=account(user,batch.account());supported(account);
+        List<Row> rows=readRows(batch.rowsJson());
+        Row row=rows.stream().filter(item->item.line()==input.line()).findFirst()
+                .orElseThrow(()->invalid("Statement row not found"));
+        if(!"ALREADY_MATCHED".equals(row.reviewedStatus()))
+            throw conflict("Compare the existing match again before undoing it");
+        Claim claim=jdbc.sql("SELECT transaction_id,match_kind,unlink_request_id,unlink_note FROM statement_posted_rows " +
+                        "WHERE user_id=:user AND account_id=:account AND row_hash=:hash FOR UPDATE")
+                .param("user",user).param("account",account.id()).param("hash",row.hash())
+                .query((rs,n)->new Claim(rs.getLong(1),rs.getString(2),rs.getString(3),rs.getString(4)))
+                .optional().orElseThrow(()->conflict("Statement match no longer exists"));
+        if(claim.transactionId()!=input.transactionId())throw conflict("Statement match changed; compare again");
+        if("UNLINKED".equals(claim.kind())){
+            if(input.requestId().toString().equals(claim.requestId()) && note.equals(claim.note()))
+                return new UnmatchResult("ALREADY_UNLINKED",input.transactionId());
+            throw conflict("Statement row was already unlinked; it remains blocked from posting");
+        }
+        if(!"MATCHED".equals(claim.kind()))throw conflict("Only reviewed existing-entry matches can be unlinked");
+        Long revision=jdbc.sql("SELECT revision FROM transactions WHERE id=:id AND user_id=:user FOR UPDATE")
+                .param("id",input.transactionId()).param("user",user).query(Long.class).optional()
+                .orElseThrow(()->conflict("Matched transaction is missing"));
+        if(!revision.equals(input.expectedRevision()))throw conflict("Transaction changed; compare again");
+        jdbc.sql("UPDATE statement_posted_rows SET match_kind='UNLINKED',unlinked_at=UTC_TIMESTAMP(6)," +
+                        "unlink_revision=:revision,unlink_request_id=:request,unlink_note=:note " +
+                        "WHERE user_id=:user AND account_id=:account AND row_hash=:hash")
+                .param("revision",revision).param("request",input.requestId().toString())
+                .param("note",note).param("user",user).param("account",account.id()).param("hash",row.hash()).update();
+        UnmatchResult result=new UnmatchResult("UNLINKED",input.transactionId());
         jdbc.sql("UPDATE statement_reviews SET consumed_at=UTC_TIMESTAMP(6),selection_hash=:selection,result_json=:result WHERE token_hash=:token")
                 .param("selection",selectionHash).param("result",json.writeValueAsString(result))
                 .param("token",hash(input.reviewToken())).update();

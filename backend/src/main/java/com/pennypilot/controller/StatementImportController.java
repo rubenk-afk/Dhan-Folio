@@ -32,4 +32,10 @@ public class StatementImportController {
         return ResponseEntity.ok().header(HttpHeaders.CACHE_CONTROL,"no-store")
                 .body(imports.match((Long)auth.getPrincipal(),input));
     }
+    @PostMapping("/unmatch")
+    public ResponseEntity<StatementImportService.UnmatchResult> unmatch(Authentication auth,
+            @RequestBody StatementImportService.Unmatch input){
+        return ResponseEntity.ok().header(HttpHeaders.CACHE_CONTROL,"no-store")
+                .body(imports.unmatch((Long)auth.getPrincipal(),input));
+    }
 }

@@ -20,7 +20,7 @@ class MigrationIntegrityTests extends MySqlIntegrationTest {
         fixtureAccount=jdbc.queryForObject("SELECT id FROM accounts WHERE user_id=?",Long.class,fixtureUser);
     }
     @Test void migrationsHaveNoPendingChangesAndHibernateOnlyValidates() {
-        flyway.validate();assertEquals("33",flyway.info().current().getVersion().toString());assertEquals(0,flyway.info().pending().length);
+        flyway.validate();assertEquals("34",flyway.info().current().getVersion().toString());assertEquals(0,flyway.info().pending().length);
         assertEquals("validate",environment.getProperty("spring.jpa.hibernate.ddl-auto"));assertFalse(flyway.getConfiguration().isBaselineOnMigrate());assertTrue(flyway.getConfiguration().isCleanDisabled());
     }
     @Test void databaseRejectsNegativeAccountBalance() {

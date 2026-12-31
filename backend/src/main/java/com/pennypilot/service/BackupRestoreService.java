@@ -70,7 +70,8 @@ public class BackupRestoreService {
                     "received_at","reference_id","confirmed_reference_id","status","reviewed_at",
                     "linked_transaction_id","source_package","possible_duplicate_of_capture_id")),
             Map.entry("receipts",Set.of("id","transaction_id","shared_expense_id","upi_capture_id","media_type","image")),
-            Map.entry("statementPostedRows",Set.of("account_id","row_hash","transaction_id","created_at","match_kind")));
+            Map.entry("statementPostedRows",Set.of("account_id","row_hash","transaction_id","created_at","match_kind",
+                    "unlinked_at","unlink_revision","unlink_request_id","unlink_note")));
     private final JdbcClient jdbc;
     private final JsonMapper json;
     private final EncryptedBackupService backups;
@@ -170,7 +171,7 @@ public class BackupRestoreService {
     static void validateRestorable(JsonNode root){
         EncryptedBackupService.validate(root);
         int version=root.path("version").asInt();
-        if(version!=4 && version!=5 && version!=6 && version!=7 && version!=8 && version!=9 && version!=10 && version!=11 && version!=12 && version!=13)throw conflict("This older backup has incomplete duplicate or timestamp history; create a fresh backup before restoring");
+        if(version!=4 && version!=5 && version!=6 && version!=7 && version!=8 && version!=9 && version!=10 && version!=11 && version!=12 && version!=13 && version!=14)throw conflict("This older backup has incomplete duplicate or timestamp history; create a fresh backup before restoring");
         Set<String> rootFields=new HashSet<>(Set.of("format","version","exportedAt","profile"));
         rootFields.addAll(Set.of(SECTIONS));
         if(!rootFields.containsAll(root.propertyNames()))throw conflict("Backup has fields this restore version does not understand");
@@ -618,8 +619,26 @@ public class BackupRestoreService {
             JsonNode entry=transactions.get(transaction);String fingerprint=string(row,"row_hash",64,false);
             if(version>=13 && !row.has("match_kind"))throw invalid("Missing statement match kind");
             if(version<13 && row.has("match_kind"))throw invalid("Statement match kind needs a newer backup version");
+            for(String field:List.of("unlinked_at","unlink_revision","unlink_request_id","unlink_note"))
+                if(version>=14 && !row.has(field) || version<14 && row.has(field))
+                    throw invalid("Statement unlink history does not match backup version");
             String kind=version>=13?string(row,"match_kind",8,false):"POSTED";
-            oneOf(kind,"statement match kind",Set.of("POSTED","MATCHED"));
+            oneOf(kind,"statement match kind",version>=14?Set.of("POSTED","MATCHED","UNLINKED"):
+                    Set.of("POSTED","MATCHED"));
+            LocalDateTime unlinkedAt=version>=14?time(row,"unlinked_at",true):null;
+            JsonNode unlinkRevisionNode=row.path("unlink_revision");
+            Long unlinkRevision=version>=14 && unlinkRevisionNode.isIntegralNumber() &&
+                    unlinkRevisionNode.asLong()>=0?unlinkRevisionNode.asLong():null;
+            String unlinkRequest=version>=14?string(row,"unlink_request_id",36,true):null;
+            String unlinkNote=version>=14?string(row,"unlink_note",255,true):null;
+            if("UNLINKED".equals(kind)){
+                if(unlinkedAt==null || unlinkRevision==null || unlinkNote==null || unlinkNote.isBlank())
+                    throw invalid("Incomplete statement unlink history");
+                try{if(!UUID.fromString(unlinkRequest).toString().equals(unlinkRequest))throw new IllegalArgumentException();}
+                catch(Exception bad){throw invalid("Invalid statement unlink request ID");}
+            }else if(row.hasNonNull("unlinked_at") || row.hasNonNull("unlink_revision") ||
+                    row.hasNonNull("unlink_request_id") || row.hasNonNull("unlink_note"))
+                throw invalid("Active statement row has unlink history");
             if(!fingerprint.matches("[0-9a-f]{64}") || entry==null ||
                     !claimedStatementTransactions.add(transaction) ||
                     "MATCHED".equals(kind) && time(entry,"deleted_at",true)!=null ||
@@ -628,7 +647,9 @@ public class BackupRestoreService {
                       "INCOME".equals(entry.path("type").asText()) && optionalId(entry,"destination_account_id")!=null &&
                             optionalId(entry,"destination_account_id")==account) ||
                     !currency.equals(accountCurrencies.get(account)))throw invalid("Invalid posted statement row link");
-            time(row,"created_at",false);
+            LocalDateTime createdAt=time(row,"created_at",false);
+            if(unlinkedAt!=null && unlinkedAt.isBefore(createdAt))
+                throw invalid("Statement unlink predates its match");
         }
         for(JsonNode row:root.path("accounts"))if(totals.get(id(row,"id")).compareTo(amount(row,"balance",false))!=0)
             throw invalid("Account balance does not match opening balance and ledger movements");
@@ -876,12 +897,17 @@ public class BackupRestoreService {
                 .param("expense",mapped(shared,optionalId(row,"shared_expense_id")))
                 .param("capture",mapped(captures,optionalId(row,"upi_capture_id")))
                 .param("type",string(row,"media_type",16,false)).param("image",receiptImage(row)).update();
-        for(JsonNode row:snapshot.path("statementPostedRows"))jdbc.sql("INSERT INTO statement_posted_rows(user_id,account_id,row_hash,transaction_id,created_at,match_kind) VALUES(:user,:account,:hash,:transaction,:created,:kind)")
+        for(JsonNode row:snapshot.path("statementPostedRows"))jdbc.sql("INSERT INTO statement_posted_rows(user_id,account_id,row_hash,transaction_id,created_at,match_kind,unlinked_at,unlink_revision,unlink_request_id,unlink_note) VALUES(:user,:account,:hash,:transaction,:created,:kind,:unlinked,:revision,:request,:note)")
                 .param("user",user).param("account",mapped(accounts,id(row,"account_id")))
                 .param("hash",string(row,"row_hash",64,false))
                 .param("transaction",mapped(transactions,id(row,"transaction_id")))
                 .param("created",time(row,"created_at",false))
-                .param("kind",snapshot.path("version").asInt()>=13?string(row,"match_kind",8,false):"POSTED").update();
+                .param("kind",snapshot.path("version").asInt()>=13?string(row,"match_kind",8,false):"POSTED")
+                .param("unlinked",snapshot.path("version").asInt()>=14?time(row,"unlinked_at",true):null)
+                .param("revision",snapshot.path("version").asInt()>=14 && row.path("unlink_revision").isIntegralNumber()?
+                        row.path("unlink_revision").asLong():null)
+                .param("request",snapshot.path("version").asInt()>=14?string(row,"unlink_request_id",36,true):null)
+                .param("note",snapshot.path("version").asInt()>=14?string(row,"unlink_note",255,true):null).update();
         jdbc.sql("UPDATE backup_restore_grants SET consumed_at=UTC_TIMESTAMP(6) WHERE token_hash=:token")
                 .param("token",hash(token)).update();
         Map<String,Integer> restored=new LinkedHashMap<>();
