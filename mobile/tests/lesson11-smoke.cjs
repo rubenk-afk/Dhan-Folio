@@ -24,7 +24,7 @@ async function request(path, method = 'GET', body, expected = 200) {
     },
     body: body === undefined ? undefined : JSON.stringify(body),
   });
-  assert.equal(response.status, expected, path + ' HTTP ' + response.status);
+  assert.equal(response.status, expected, path + ' HTTP ' + response.status + ' ' + (response.status===expected?'':await response.text()));
   return response.status === 204 ? null : response.json();
 }
 
@@ -131,7 +131,7 @@ async function main() {
     requestId:randomUUID(),accountId:bank.id,amount:'1.00',
   },409);
 
-  const date = new Date().toISOString().slice(0, 10);
+  const date = new Date(Date.parse(today+'T00:00:00Z')-86400000).toISOString().slice(0,10);
   const csv = 'Booked,Details,Amount,Type\n' + date + ',Fictional tea,12.50,DR';
   const mapped = statement.toReviewRows(csv, {date: 0, description: 1, amount: 2,direction:3,
     amountMode: 'MARKER', markerPair: 'DR/CR'});
@@ -189,6 +189,21 @@ async function main() {
   await request(allocationPath, 'POST', allocation);
   assert.equal((await request(groupPath + '/settlements/cash-allocation-totals'))[receipt], '25.00');
   assert.equal((await request('accounts')).find(account => account.id === bank.id).exactBalance, beforeAllocation);
+  const mealCategory=(await request('categories','POST',{name:'Fictional meals',type:'EXPENSE'},201)).id;
+  const monthKey=today.slice(0,7);
+  await request('budgets','POST',{categoryId:mealCategory,limitAmount:'100.00',
+    year:Number(monthKey.slice(0,4)),month:Number(monthKey.slice(5,7))},201);
+  const mealBudget=async()=>(await request('budgets?year='+monthKey.slice(0,4)+'&month='+monthKey.slice(5,7)))
+    .find(row=>row.categoryId===mealCategory);
+  assert.equal((await mealBudget()).exactSpent,'0.00');
+  const mealBefore=await request('transactions/'+meal);
+  await request('transactions/'+meal+'/category','PATCH',
+    {categoryId:mealCategory,expectedRevision:mealBefore.revision},204);
+  await request('transactions/'+meal+'/category','PATCH',
+    {categoryId:mealCategory,expectedRevision:mealBefore.revision},409);
+  assert.equal((await request('transactions/'+meal)).categoryId,mealCategory);
+  assert.equal((await mealBudget()).exactSpent,'60.00');
+  assert.equal((await request('accounts')).find(account=>account.id===bank.id).exactBalance,beforeAllocation);
   await request(allocationPath, 'POST', {...allocation, settlementIds: [first, third]}, 409);
   assert.equal((await request(groupPath + '/settlements')).find(row => row.id === third).linkedTransactionId, null);
   await request(groupPath + '/settlements/' + first + '/cash-match', 'DELETE', undefined, 204);

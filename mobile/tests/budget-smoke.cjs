@@ -57,9 +57,9 @@ async function run(){
   const expense=(await call('transactions',{type:'EXPENSE',sourceAccountId:cash,amount:'25.50',
     description:'Lunch',categoryId:category,clientRequestId:crypto.randomUUID()},token,201)).id;
   assert.equal((await list())[0].exactRemaining,'74.50');
-  await call('transactions/'+expense+'/category',null,token,204,'DELETE');
+  await call('transactions/'+expense+'/category',{expectedRevision:0},token,204,'DELETE');
   assert.equal((await list())[0].exactSpent,'0.00');
-  await call('transactions/'+expense+'/category',{categoryId:category},token,204,'PATCH');
+  await call('transactions/'+expense+'/category',{categoryId:category,expectedRevision:1},token,204,'PATCH');
   await call('budgets/'+budget,{limitAmount:'20.00'},token,204,'PATCH');
   await call('categories/'+category,{name:'Campus meals'},token,204,'PATCH');
   const result=(await list())[0];

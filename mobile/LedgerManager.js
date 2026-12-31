@@ -32,6 +32,7 @@ export default function LedgerManager({initial,token,currency,hidden,run,busy,cl
   const [search,setSearch]=useState('');
   const [archiveConfirm,setArchiveConfirm]=useState(false);
   const [refundReview,setRefundReview]=useState(null);
+  const [categoryReview,setCategoryReview]=useState(undefined);
   async function load(showArchived=archived,showTrash=trashView) {
     const path=accounts?(showArchived?'accounts/archived':'accounts'):(showTrash?'transactions/trash':'transactions');
     let rows,offlineFallback=false;
@@ -53,7 +54,7 @@ export default function LedgerManager({initial,token,currency,hidden,run,busy,cl
       try {setAccountRows(offlineFallback?offlineCache.dashboard.accounts:await request('accounts',token));}
       catch(e) {if(e.status!==0 || !offlineCache) throw e;setAccountRows(offlineCache.dashboard.accounts);}
     }
-    setItems(rows);setArchived(showArchived);setTrashView(showTrash);setDraft(null);setArchiveConfirm(false);setTrashConfirm(false);setRefundReview(null);
+    setItems(rows);setArchived(showArchived);setTrashView(showTrash);setDraft(null);setArchiveConfirm(false);setTrashConfirm(false);setRefundReview(null);setCategoryReview(undefined);
   }
   useEffect(()=>{run(()=>load(false));},[]);
   function edit(key,value){setDraft({...draft,[key]:value});}
@@ -176,14 +177,20 @@ export default function LedgerManager({initial,token,currency,hidden,run,busy,cl
             <Field label="Merchant" value={draft.merchant} change={v=>edit('merchant',v)} max={120}/>
             <Field label="Note" value={draft.note} change={v=>edit('note',v)} max={500}/></>}
         {sixth && !accounts && draft.type!=='TRANSFER' && <><Text style={s.field}>Category · {categories.find(c=>c.id===draft.categoryId)?.name || (draft.categoryId?'Archived':'Uncategorized')}</Text>
-          {categories.filter(c=>c.type===draft.type && c.id!==draft.categoryId).map(c=><Action key={c.id} label={'Assign '+c.name} disabled={busy} go={()=>run(async()=>{
-            await request('transactions/'+draft.id+'/category',token,{categoryId:c.id},'PATCH');
-            const latest=await request('transactions/'+draft.id,token);setDraft({...latest,originalSourceId:latest.sourceAccountId,originalDestinationId:latest.destinationAccountId});
-          })}/>)}
-          {!!draft.categoryId && <Action label="Remove category" disabled={busy} go={()=>run(async()=>{
-            await request('transactions/'+draft.id+'/category',token,null,'DELETE');
-            const latest=await request('transactions/'+draft.id,token);setDraft({...latest,originalSourceId:latest.sourceAccountId,originalDestinationId:latest.destinationAccountId});
-          })}/>}</>}
+          {categories.filter(c=>c.type===draft.type && c.id!==draft.categoryId).map(c=><Action key={c.id} label={'Review '+c.name} disabled={busy} go={()=>setCategoryReview(c.id)}/>)}
+          {!!draft.categoryId && <Action label="Review removing category" disabled={busy} go={()=>setCategoryReview(null)}/>}
+          {categoryReview!==undefined&&<View style={s.item}>
+            <Text style={s.warning}>Confirm category for {draft.description}: {categories.find(c=>c.id===draft.categoryId)?.name||'Uncategorized'} → {categories.find(c=>c.id===categoryReview)?.name||'Uncategorized'}. Amount and account balance stay unchanged; reports and budgets may change.</Text>
+            <Action label="Confirm category change" disabled={busy} go={()=>run(async()=>{
+              await request('transactions/'+draft.id+'/category',token,
+                categoryReview===null?{expectedRevision:draft.revision}:{categoryId:categoryReview,expectedRevision:draft.revision},
+                categoryReview===null?'DELETE':'PATCH');
+              const latest=await request('transactions/'+draft.id,token);
+              setDraft({...latest,originalSourceId:latest.sourceAccountId,originalDestinationId:latest.destinationAccountId});
+              setCategoryReview(undefined);if(refreshOffline)await refreshOffline();
+            })}/>
+            <Action label="Cancel category change" disabled={busy} go={()=>setCategoryReview(undefined)}/>
+          </View>}</>}
         <Action label="Save changes" disabled={busy} go={()=>run(save)}/>
         {!accounts && draft.type==='EXPENSE' && draft.paymentSource==='MANUAL' &&
           <Action label="Review a received refund" disabled={busy} go={()=>run(openRefundReview)}/>}
@@ -208,7 +215,7 @@ export default function LedgerManager({initial,token,currency,hidden,run,busy,cl
       <Field label={accounts?'Find account':'Search description, type, merchant or note'} value={search} change={setSearch} max={255}/>
       {items===null ? <Action label={busy?'Loading…':'Load list'} disabled={busy} go={()=>run(()=>load())}/> :
         !rows.length ? <Text style={s.muted}>No matching {accounts?'accounts':'transactions'}.</Text> :
-        rows.map(r=><Button key={r.id} label={accounts?r.name:r.description} style={s.item} disabled={busy} onPress={()=>{setDraft({...r,originalSourceId:r.sourceAccountId,originalDestinationId:r.destinationAccountId});setTrashConfirm(false);setRefundReview(null);}}>
+        rows.map(r=><Button key={r.id} label={accounts?r.name:r.description} style={s.item} disabled={busy} onPress={()=>{setDraft({...r,originalSourceId:r.sourceAccountId,originalDestinationId:r.destinationAccountId});setTrashConfirm(false);setRefundReview(null);setCategoryReview(undefined);}}>
           <Text style={s.title}>{accounts?r.name:r.description}</Text><Text style={s.muted}>{r.type} · {money(accounts?r.exactBalance:r.exactAmount||r.amount,accounts?r.currency:currency)}
           {!accounts && ' · '+new Date(trashView?r.deletedAt:r.occurredAt).toLocaleDateString()}</Text></Button>)}
     </>}

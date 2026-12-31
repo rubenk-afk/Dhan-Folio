@@ -137,14 +137,16 @@ public class TransactionController {
         return ResponseEntity.noContent().build();
     }
 
+    public record CategoryRemoval(@jakarta.validation.constraints.NotNull Long expectedRevision) {}
     @DeleteMapping("/{id}/category")
     public ResponseEntity<Void> removeTransactionCategory(
             @PathVariable Long id,
+            @Valid @RequestBody CategoryRemoval request,
             Authentication authentication) {
 
         Long userId = (Long) authentication.getPrincipal();
 
-        transactionService.removeTransactionCategory(userId, id);
+        transactionService.removeTransactionCategory(userId, id, request.expectedRevision());
 
         return ResponseEntity.noContent().build();
     }

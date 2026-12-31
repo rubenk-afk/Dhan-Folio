@@ -650,90 +650,31 @@ public class TransactionService {
     }
 
     @Transactional
-    public void updateTransactionCategory(
-            Long userId,
-            Long transactionId,
+    public void updateTransactionCategory(Long userId, Long transactionId,
             UpdateTransactionCategoryRequest request) {
-
-        // STEP 1: Find the user's transaction
-        Transaction transaction = transactionRepository
-                .findByIdAndUser_Id(transactionId, userId)
-                .orElseThrow(() ->
-                        new ResponseStatusException(
-                                HttpStatus.NOT_FOUND,
-                                "Transaction not found"
-                        )
-                );
-
-        // STEP 2: Transfers cannot have categories
-        if (transaction.getType() == TransactionType.TRANSFER) {
-            throw new ResponseStatusException(
-                    HttpStatus.BAD_REQUEST,
-                    "Transfers cannot have categories"
-            );
-        }
-
-        // STEP 3: Find the selected category
-        Long categoryId = request.getCategoryId();
-
-        if (categoryId == null || categoryId <= 0) {
-            throw new ResponseStatusException(
-                    HttpStatus.BAD_REQUEST,
-                    "Valid category ID is required"
-            );
-        }
-
-        Category category = categoryRepository
-                .findByIdAndUser_Id(categoryId, userId)
-                .orElseThrow(() ->
-                        new ResponseStatusException(
-                                HttpStatus.NOT_FOUND,
-                                "Category not found"
-                        )
-                );
-
-        // STEP 4: Reject archived categories
-        if (category.isArchived()) {
-            throw new ResponseStatusException(
-                    HttpStatus.CONFLICT,
-                    "Archived categories cannot be used"
-            );
-        }
-
-        // STEP 5: Validate category type
-        if (category.getType() != transaction.getType()) {
-            throw new ResponseStatusException(
-                    HttpStatus.BAD_REQUEST,
-                    "Category type does not match transaction type"
-            );
-        }
-
-        // STEP 6: Update category
+        Transaction transaction=categoryCorrectionTarget(userId,transactionId,request.getExpectedRevision());
+        Category category=categoryRepository.findByIdAndUser_Id(request.getCategoryId(),userId)
+                .orElseThrow(()->new ResponseStatusException(HttpStatus.NOT_FOUND,"Category not found"));
+        if(category.isArchived())throw new ResponseStatusException(HttpStatus.CONFLICT,"Archived category cannot be used");
+        if(category.getType()!=transaction.getType())throw new ResponseStatusException(HttpStatus.BAD_REQUEST,"Category type does not match transaction type");
         transaction.setCategory(category);
     }
 
     @Transactional
-    public void removeTransactionCategory(
-            Long userId,
-            Long transactionId) {
-
-        Transaction transaction = transactionRepository
-                .findByIdAndUser_Id(transactionId, userId)
-                .orElseThrow(() ->
-                        new ResponseStatusException(
-                                HttpStatus.NOT_FOUND,
-                                "Transaction not found"
-                        )
-                );
-
-        if (transaction.getType() == TransactionType.TRANSFER) {
-            throw new ResponseStatusException(
-                    HttpStatus.BAD_REQUEST,
-                    "Transfers do not have categories"
-            );
-        }
-
+    public void removeTransactionCategory(Long userId,Long transactionId,Long expectedRevision) {
+        Transaction transaction=categoryCorrectionTarget(userId,transactionId,expectedRevision);
         transaction.setCategory(null);
     }
 
+    private Transaction categoryCorrectionTarget(Long userId,Long transactionId,Long expectedRevision) {
+        lockUserForMutation(userId);
+        Transaction transaction=lockedTransaction(userId,transactionId);
+        if(transaction.getDeletedAt()!=null)
+            throw new ResponseStatusException(HttpStatus.CONFLICT,"Restore the transaction before changing its category");
+        if(expectedRevision==null || expectedRevision!=transaction.getRevision())
+            throw new ResponseStatusException(HttpStatus.CONFLICT,"Transaction changed; refresh before changing its category");
+        if(transaction.getType()==TransactionType.TRANSFER)
+            throw new ResponseStatusException(HttpStatus.BAD_REQUEST,"Transfers cannot have categories");
+        return transaction;
+    }
 }
