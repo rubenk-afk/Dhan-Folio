@@ -21,3 +21,15 @@ test('owner-paid reimbursements require expense entries',()=>{
   assert.deepEqual(cashCandidates([entry(1,'10.00'),entry(2,'10.00',
     {type:'EXPENSE',sourceAccountId:1})],accounts,due,'INR',true).map(x=>x.id),[2]);
 });
+
+test('only confirmed linked UPI reviews offer exact matches; partial allocation remains manual',()=>{
+  const rows=[entry(1,'40.00',{paymentSource:'UPI'}),entry(2,'40.00',{paymentSource:'UPI'}),
+    entry(3,'20.00',{paymentSource:'UPI'}),entry(4,'40.00',{paymentSource:'UPI',categoryId:2})];
+  const captures=[{linkedTransactionId:1,status:'CONFIRMED',direction:'CREDIT',exactAmount:'40.00'},
+    {linkedTransactionId:2,status:'PENDING_REVIEW',direction:'CREDIT',exactAmount:'40.00'},
+    {linkedTransactionId:3,status:'CONFIRMED',direction:'CREDIT',exactAmount:'20.00'},
+    {linkedTransactionId:4,status:'CONFIRMED',direction:'CREDIT',exactAmount:'40.00'}];
+  assert.deepEqual(cashCandidates(rows,accounts,payment,'INR',false,[],captures).map(x=>x.id),[1]);
+  assert.deepEqual(cashCandidates(rows,accounts,payment,'INR',true,[],captures).map(x=>x.id),[]);
+  assert.deepEqual(cashCandidates(rows,accounts,payment,'INR',false,[1],captures).map(x=>x.id),[]);
+});

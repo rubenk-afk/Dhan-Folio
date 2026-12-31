@@ -346,6 +346,29 @@ class BackupValidationTests {
         var categorized=matchedCashHistory();rows(categorized,"transactions").get(1).put("category_id",2);
         assertThrows(ResponseStatusException.class,()->restorable(categorized));
     }
+    @Test void confirmedUpiCashMatchRestoresOnlyWithExactSettlementAndReview(){
+        var data=matchedCashHistory();data.put("version",12);
+        rows(data,"transactions").get(1).put("payment_source","UPI");
+        for(var row:rows(data,"transactions"))for(String field:List.of("native_amount","native_currency","ledger_per_native","conversion_date"))
+            row.put(field,null);
+        rows(data,"refunds").get(0).put("native_amount",null);
+        var review=new LinkedHashMap<String,Object>(Map.ofEntries(Map.entry("id",22),
+                Map.entry("client_event_id","11111111-1111-4111-8111-111111111111"),
+                Map.entry("amount","4.00"),Map.entry("direction","CREDIT"),
+                Map.entry("occurred_at","2026-12-29T00:00:00Z"),Map.entry("received_at","2026-12-29T00:01:00Z"),
+                Map.entry("status","CONFIRMED"),Map.entry("reviewed_at","2026-12-29T00:02:00Z"),
+                Map.entry("linked_transaction_id",18),Map.entry("source_package","fictional.app")));
+        review.put("confirmed_reference_id",null);rows(data,"upiReviews").add(review);
+        assertDoesNotThrow(()->restorable(data));
+        var noReview=copy(data);rows(noReview,"upiReviews").clear();
+        assertThrows(ResponseStatusException.class,()->restorable(noReview));
+        var partial=copy(data);rows(partial,"groupSettlements").get(0).put("amount","3.00");
+        assertThrows(ResponseStatusException.class,()->restorable(partial));
+        var duplicate=copy(data);rows(duplicate,"groupSettlements").add(new LinkedHashMap<>(Map.of(
+                "id",20,"group_id",12,"from_friend_id",11,"amount","1.00","linked_transaction_id",18,
+                "settled_at","2026-12-29T00:00:00Z","voided",false,"created_at","2026-12-29T00:00:00Z")));
+        assertThrows(ResponseStatusException.class,()->restorable(duplicate));
+    }
     @Test void partialCashHistoryRestoresAsDistinctExactMatches(){
         var data=matchedCashHistory();String when="2026-12-29T00:00:00Z";
         rows(data,"accounts").get(0).put("balance","97.00");

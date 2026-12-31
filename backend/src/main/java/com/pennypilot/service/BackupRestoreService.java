@@ -527,9 +527,15 @@ public class BackupRestoreService {
             if(linked!=null){
                 JsonNode entry=transactions.get(linked);
                 String required=to==null?"INCOME":from==null?"EXPENSE":null;
+                boolean upi=entry!=null && "UPI".equals(entry.path("payment_source").asText());
+                long matchingReviews=upi?java.util.stream.StreamSupport.stream(root.path("upiReviews").spliterator(),false)
+                        .filter(review->linked.equals(optionalId(review,"linked_transaction_id")) &&
+                                "CONFIRMED".equals(review.path("status").asText())).count():0;
                 if(required==null || entry==null || version<10 && matchedCashTransactions.containsKey(linked) ||
                         !required.equals(entry.path("type").asText()) ||
-                        !"MANUAL".equals(entry.path("payment_source").asText()) ||
+                        !("MANUAL".equals(entry.path("payment_source").asText()) || upi) ||
+                        upi && (matchingReviews!=1 || matchedCashTransactions.containsKey(linked) ||
+                                value.compareTo(amount(entry,"amount",true))!=0) ||
                         optionalId(entry,"category_id")!=null || time(entry,"deleted_at",true)!=null ||
                         (version<10 ? value.compareTo(amount(entry,"amount",true))!=0 :
                                 matchedCashTransactions.getOrDefault(linked,BigDecimal.ZERO).add(value)

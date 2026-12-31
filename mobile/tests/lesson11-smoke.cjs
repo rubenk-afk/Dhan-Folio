@@ -218,6 +218,25 @@ async function main() {
   await request(groupPath + '/settlements/' + first + '/cash-match', 'DELETE', undefined, 204);
   assert.equal((await request(groupPath + '/settlements/cash-allocation-totals'))[receipt], '15.00');
   assert.equal((await request('accounts')).find(account => account.id === bank.id).exactBalance, beforeAllocation);
+  await request(groupPath+'/expenses','POST',{title:'Fictional second bill',amount:'10.00',
+    splitMode:'EQUAL',participants:[{friendId:null},{friendId:friend}]},201);
+  const upiDue=await repayment('5.00');
+  const capture=await request('upi/captures','POST',{clientEventId:randomUUID(),direction:'CREDIT',
+    amount:'5.00',counterparty:'Fictional roommate',sourcePackage:'fictional.upi',
+    referenceId:'FIXTURE'+randomUUID().replaceAll('-','').slice(0,12).toUpperCase(),
+    occurredAt:new Date(Date.now()-60000).toISOString()},201);
+  const confirmed=await request('upi/review','POST',{captureId:capture.id,action:'CONFIRM',accountId:bank.id});
+  const reviewed=(await request('upi/captures?status=CONFIRMED&size=100')).items;
+  assert.ok(reviewed.some(row=>row.id===capture.id && row.linkedTransactionId===confirmed.linkedTransactionId));
+  const beforeUpiMatch=(await request('accounts')).find(account=>account.id===bank.id).exactBalance;
+  const matchPath=groupPath+'/settlements/'+upiDue+'/cash-match';
+  const upiMatch={transactionId:confirmed.linkedTransactionId,expectedRevision:0};
+  await request(matchPath,'POST',upiMatch);
+  await request(matchPath,'POST',upiMatch);
+  assert.equal((await request('accounts')).find(account=>account.id===bank.id).exactBalance,beforeUpiMatch);
+  await request(groupPath+'/settlements/'+third+'/cash-match','POST',upiMatch,409);
+  await request(matchPath,'DELETE',undefined,204);
+  assert.equal((await request('accounts')).find(account=>account.id===bank.id).exactBalance,beforeUpiMatch);
   await request('security/reauth','POST',{password});
   const passphrase='fictional local recovery passphrase';
   const encrypted=await request('privacy/backup','POST',{passphrase});
@@ -233,7 +252,7 @@ async function main() {
   assert.equal(backupPreview.restoreAvailable,false,'Nonempty fictional account must not be overwritten');
   await request('auth/logout', 'POST', {}, 204);
   await request('accounts', 'GET', undefined, 401);
-  console.log('Lesson 11 local fixture passed: email, onboarding, recurring correction and successor, loan corrections, direction-marked statement, refunds, group allocation and encrypted backup preview.');
+  console.log('Lesson 11 local fixture passed: email, onboarding, recurring correction and successor, loan corrections, direction-marked statement, refunds, group allocation, reviewed UPI cash match and encrypted backup preview.');
 }
 
 main().catch(error => { console.error(error.message); process.exitCode = 1; });

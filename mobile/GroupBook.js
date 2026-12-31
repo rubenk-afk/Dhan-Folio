@@ -83,9 +83,16 @@ export default function GroupBook({token,currency,hidden,run,busy,close,backLabe
   async function startCashMatch(payment){
     if(hidden) throw Error('Show amounts on the dashboard before reviewing a cash match.');
     const [entries,accounts]=await Promise.all([call('transactions'),call('accounts')]);
+    const captures=[];
+    for(let page=0;page<20;page++){
+      const result=await call('upi/captures?status=CONFIRMED&size=100&page='+page);
+      captures.push(...result.items);
+      if(!result.hasNext)break;
+      if(page===19)throw Error('Too many UPI reviews to check safely. Contact support before matching.');
+    }
     setForm({kind:'cashMatch',payment,selected:null,reviewed:false,accounts,
       entries:cashCandidates(entries,accounts,payment,currency,false,
-        book.settlements.map(s=>s.linkedTransactionId).filter(Boolean))});
+        book.settlements.map(s=>s.linkedTransactionId).filter(Boolean),captures)});
   }
   async function startPartialCashMatch(payment){
     if(hidden) throw Error('Show amounts on the dashboard before reviewing a cash match.');
@@ -169,13 +176,13 @@ export default function GroupBook({token,currency,hidden,run,busy,close,backLabe
     const chosen=form.entries.find(t=>t.id===form.selected);
     return <View>{action('Back to group',()=>setForm(null))}
       <Text style={s.heading}>Match repayment to cash</Text>
-      <Text style={s.muted}>First record the actual payment as uncategorized income or expense in Activity. Select it here only after checking your account. Matching will not change the balance or send money.</Text>
+      <Text style={s.muted}>Choose an uncategorized manual entry or a confirmed UPI review after checking your account. A UPI review is an observation, not proof the bank settled it. Matching will not change the balance or send money.</Text>
       <Text style={s.title}>{form.payment.fromName} → {form.payment.toName} · {money(form.payment.exactAmount)}</Text>
-      {!form.entries.length && <Text style={s.muted}>No matching uncategorized manual entry. Record one in Activity, then return to this group.</Text>}
+      {!form.entries.length && <Text style={s.muted}>No matching uncategorized entry. Record a manual entry in Activity or confirm a UPI review in Pay, then return here.</Text>}
       {form.entries.map(t=><View key={t.id} style={s.item}>{action((form.selected===t.id?'✓ ':'')+
-        (t.description||t.type)+' · #'+t.id+' · '+money(t.exactAmount),()=>edit({selected:t.id,reviewed:false}))}
+        (t.description||t.type)+' · #'+t.id+' · '+money(t.exactAmount)+' · '+t.paymentSource,()=>edit({selected:t.id,reviewed:false}))}
         <Text style={s.muted}>{t.type} · {new Date(t.occurredAt).toLocaleDateString('en-IN')} · {form.accounts.find(a=>a.id===(t.sourceAccountId||t.destinationAccountId))?.name||'Account unavailable'}</Text></View>)}
-      {chosen && <><Text style={s.muted}>Review: {chosen.type} {money(chosen.exactAmount)} on {new Date(chosen.occurredAt).toLocaleDateString('en-IN')}. The cash entry may be in a different month than the group repayment.</Text>
+      {chosen && <><Text style={s.muted}>Review: {chosen.type} {money(chosen.exactAmount)} on {new Date(chosen.occurredAt).toLocaleDateString('en-IN')}. {chosen.upiReview?'UPI observation: '+chosen.upiReview.direction+' '+money(chosen.upiReview.exactAmount)+', reference '+(chosen.upiReview.referenceId||'not supplied')+'. Check any corrected amount or direction against the account. ':''}The cash entry may be in a different month than the group repayment.</Text>
         {action(form.reviewed?'✓ I checked this cash entry':'I checked this cash entry',()=>edit({reviewed:!form.reviewed}))}
         {action('Confirm match',()=>run(saveCashMatch),!form.reviewed)}</>}
     </View>;

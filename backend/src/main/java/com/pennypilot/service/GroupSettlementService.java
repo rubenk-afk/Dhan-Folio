@@ -339,7 +339,7 @@ public class GroupSettlementService {
         // This does not reverse a real bank payment.
     }
 
-    /** Classify one existing manual cash movement. This never posts a second ledger movement. */
+    /** Classify one existing manual or confirmed UPI cash movement. Never posts a second movement. */
     @Transactional
     public GroupSettlementResponse matchCash(Long userId,Long groupId,Long settlementId,
                                              MatchGroupSettlementRequest request) {
@@ -359,16 +359,25 @@ public class GroupSettlementService {
         TransactionType required=settlement.getToFriend()==null?TransactionType.INCOME:
                 settlement.getFromFriend()==null?TransactionType.EXPENSE:null;
         if(required==null)throw conflict("A repayment between two friends cannot use your account entry");
+        boolean upi="UPI".equals(transaction.getPaymentSource());
         if(transaction.getType()!=required || transaction.getAmount().compareTo(settlement.getAmount())!=0 ||
-                transaction.getCategory()!=null || !"MANUAL".equals(transaction.getPaymentSource()) ||
-                transaction.getDeletedAt()!=null)
-            throw conflict("Choose an uncategorized manual cash entry of the same direction and exact amount");
+                transaction.getCategory()!=null || !(upi || "MANUAL".equals(transaction.getPaymentSource())) ||
+                transaction.getNativeAmount()!=null || transaction.getDeletedAt()!=null)
+            throw conflict("Choose an uncategorized reviewed cash entry of the same direction and exact amount");
         var account=required==TransactionType.INCOME?transaction.getDestinationAccount():transaction.getSourceAccount();
-        if(account==null || !user.getLedgerCurrency().equals(account.getCurrency()))
+        if(account==null || !account.getUser().getId().equals(userId) ||
+                !user.getLedgerCurrency().equals(account.getCurrency()))
             throw conflict("Choose an entry in your ledger currency");
+        Number confirmed=(Number)entityManager.createNativeQuery("SELECT COUNT(*) FROM upi_captures " +
+                        "WHERE user_id=:user AND linked_transaction_id=:id AND status='CONFIRMED'")
+                .setParameter("user",userId).setParameter("id",transaction.getId()).getSingleResult();
+        Number reviewCount=(Number)entityManager.createNativeQuery("SELECT COUNT(*) FROM upi_captures WHERE linked_transaction_id=:id")
+                .setParameter("id",transaction.getId()).getSingleResult();
+        if(upi && (confirmed.longValue()!=1 || reviewCount.longValue()!=1))
+            throw conflict("UPI entry needs one matching confirmed review");
+        if(!upi && reviewCount.longValue()!=0)throw conflict("Cash entry has a UPI review");
         for(String table:List.of("refunds WHERE original_transaction_id=:id",
                 "shared_expenses WHERE source_transaction_id=:id",
-                "upi_captures WHERE linked_transaction_id=:id",
                 "recurring_occurrences WHERE transaction_id=:id",
                 "group_settlements WHERE linked_transaction_id=:id")) {
             Number count=(Number)entityManager.createNativeQuery("SELECT COUNT(*) FROM "+table)

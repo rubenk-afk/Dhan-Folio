@@ -174,6 +174,30 @@ class FinancialIntegrityTests extends MySqlIntegrationTest {
         amount("980",money(bank));
     }
 
+    @Test void confirmedUpiReceiptMatchesOnceWithoutAnotherCashMovement() {
+        shared("80");
+        var first=settlements.createSettlement(user,group,settlement(UUID.randomUUID(),"20",Instant.now()));
+        var second=settlements.createSettlement(user,group,settlement(UUID.randomUUID(),"20",Instant.now()));
+        var observation=new CreateUpiCaptureRequest(UUID.randomUUID(),UpiCaptureDirection.CREDIT,
+                new BigDecimal("20"),"Friend","com.test.upi","REPAY20",Instant.now().minusSeconds(1));
+        Long captureId=captures.createCapture(user,observation).response().id();
+        amount("100",money(bank));
+        var confirmed=reviews.review(user,confirm(captureId,false));
+        Long cash=confirmed.linkedTransactionId();
+        amount("120",money(bank));
+        status(404,()->settlements.matchCash(other,group,first.id(),new MatchGroupSettlementRequest(cash,0L)));
+        status(409,()->settlements.matchCash(user,group,first.id(),new MatchGroupSettlementRequest(cash,1L)));
+        settlements.matchCash(user,group,first.id(),new MatchGroupSettlementRequest(cash,0L));
+        assertEquals(cash,settlements.matchCash(user,group,first.id(),new MatchGroupSettlementRequest(cash,0L)).linkedTransactionId());
+        status(409,()->settlements.matchCash(user,group,second.id(),new MatchGroupSettlementRequest(cash,0L)));
+        amount("120",money(bank));
+        var month=java.time.YearMonth.now(java.time.ZoneId.of("Asia/Kolkata"));
+        assertEquals("20.00",analytics.report(user,month.getYear(),month.getMonthValue()).reimbursements().received());
+        settlements.unlinkCash(user,group,first.id());
+        assertEquals("0.00",analytics.report(user,month.getYear(),month.getMonthValue()).reimbursements().received());
+        amount("120",money(bank));
+    }
+
     @Test void matchedOwnerRepaymentDoesNotCountTwiceAsPersonalCost() {
         var month=java.time.YearMonth.now(java.time.ZoneId.of("Asia/Kolkata"));
         var previous=month.minusMonths(1);
