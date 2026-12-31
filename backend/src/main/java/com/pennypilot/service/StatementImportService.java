@@ -41,12 +41,16 @@ public class StatementImportService {
     public record InputRow(LocalDate date,String description,BigDecimal debit,BigDecimal credit){}
     public record Input(long accountId,List<InputRow> rows){}
     private record Row(int line,LocalDate date,String description,String side,BigDecimal amount,String hash){}
-    public record ReviewedRow(int line,LocalDate date,String description,String side,String type,BigDecimal amount,String status){}
+    public record ReviewedRow(int line,LocalDate date,String description,String side,String type,BigDecimal amount,
+                              String status,Long candidateTransactionId,Long candidateRevision,String candidateDescription){}
     public record Preview(String reviewToken,long accountId,String accountName,String currency,List<ReviewedRow> rows,String message){}
     public record Selection(int line,String type,Long categoryId){}
     public record Confirm(String reviewToken,List<Selection> selections){}
     public record Posted(int line,long transactionId){}
     public record Result(String status,List<Posted> posted){}
+    public record Match(String reviewToken,Integer line,Long transactionId,Long expectedRevision){}
+    public record MatchResult(String status,long transactionId){}
+    private record Candidate(long id,long revision,String description,boolean claimed){}
     private record Account(long id,String name,String currency,String ledgerCurrency,boolean archived,String type){}
     private record Batch(long user,long account,String rowsJson,Instant expires,String selectionHash,String resultJson){}
     private static ResponseStatusException invalid(String reason){return new ResponseStatusException(HttpStatus.BAD_REQUEST,reason);}
@@ -99,17 +103,24 @@ public class StatementImportService {
     private static Map<String,Integer> frequencies(List<Row> rows){
         Map<String,Integer> counts=new HashMap<>();for(Row row:rows)counts.merge(matchKey(row),1,Integer::sum);return counts;
     }
+    private List<Candidate> candidates(long user,long account,Row row){
+        return jdbc.sql("SELECT t.id,t.revision,t.description,EXISTS(SELECT 1 FROM statement_posted_rows p " +
+                "WHERE p.user_id=:user AND p.transaction_id=t.id) FROM transactions t WHERE t.user_id=:user " +
+                "AND t.deleted_at IS NULL AND t.type=:type AND t.amount=:amount AND " +
+                ("DEBIT".equals(row.side())?"t.source_account_id":"t.destination_account_id")+"=:account " +
+                "AND DATE(t.occurred_at + INTERVAL 330 MINUTE)=:date " +
+                "ORDER BY t.id LIMIT 2")
+                .param("user",user).param("type",type(row)).param("amount",row.amount()).param("account",account)
+                .param("date",java.sql.Date.valueOf(row.date()))
+                .query((rs,n)->new Candidate(rs.getLong(1),rs.getLong(2),rs.getString(3),rs.getBoolean(4))).list();
+    }
     private String status(long user,long account,Row row,Map<String,Integer> frequencies){
         if(frequencies.getOrDefault(matchKey(row),0)>1)return "AMBIGUOUS";
-        if(jdbc.sql("SELECT transaction_id FROM statement_posted_rows WHERE user_id=:user AND account_id=:account AND row_hash=:hash")
-                .param("user",user).param("account",account).param("hash",row.hash()).query(Long.class).optional().isPresent())
-            return "ALREADY_POSTED";
-        List<Long> matches=jdbc.sql("SELECT id FROM transactions WHERE user_id=:user AND deleted_at IS NULL AND type=:type AND amount=:amount "+
-                "AND "+("DEBIT".equals(row.side())?"source_account_id":"destination_account_id")+"=:account "+
-                "AND DATE(occurred_at + INTERVAL 330 MINUTE)=:date ORDER BY id LIMIT 2")
-                .param("user",user).param("type",type(row)).param("amount",row.amount()).param("account",account)
-                .param("date",java.sql.Date.valueOf(row.date())).query(Long.class).list();
-        return matches.isEmpty()?"UNMATCHED":matches.size()==1?"POSSIBLE_MATCH":"AMBIGUOUS";
+        String claimed=jdbc.sql("SELECT match_kind FROM statement_posted_rows WHERE user_id=:user AND account_id=:account AND row_hash=:hash")
+                .param("user",user).param("account",account).param("hash",row.hash()).query(String.class).optional().orElse(null);
+        if(claimed!=null)return "MATCHED".equals(claimed)?"ALREADY_MATCHED":"ALREADY_POSTED";
+        List<Candidate> matches=candidates(user,account,row);
+        return matches.isEmpty()?"UNMATCHED":matches.size()==1 && !matches.getFirst().claimed()?"POSSIBLE_MATCH":"AMBIGUOUS";
     }
     @Transactional
     public Preview preview(long user,Input input){
@@ -118,8 +129,13 @@ public class StatementImportService {
         Account account=account(user,input.accountId());supported(account);
         List<Row> rows=new ArrayList<>();for(int i=0;i<input.rows().size();i++)rows.add(row(i+2,input.rows().get(i)));
         Map<String,Integer> frequencies=frequencies(rows);
-        List<ReviewedRow> reviewed=rows.stream().map(row->new ReviewedRow(row.line(),row.date(),row.description(),
-                row.side(),type(row),row.amount(),status(user,account.id(),row,frequencies))).toList();
+        List<ReviewedRow> reviewed=rows.stream().map(row->{
+            String state=status(user,account.id(),row,frequencies);
+            Candidate candidate="POSSIBLE_MATCH".equals(state)?candidates(user,account.id(),row).getFirst():null;
+            return new ReviewedRow(row.line(),row.date(),row.description(),row.side(),type(row),row.amount(),state,
+                    candidate==null?null:candidate.id(),candidate==null?null:candidate.revision(),
+                    candidate==null?null:candidate.description());
+        }).toList();
         String token=UUID.randomUUID().toString()+UUID.randomUUID();
         jdbc.sql("DELETE FROM statement_reviews WHERE expires_at < :cutoff")
                 .param("cutoff",Timestamp.from(Instant.now().minusSeconds(30L*86400))).update();
@@ -178,6 +194,47 @@ public class StatementImportService {
             posted.add(new Posted(row.line(),transaction));
         }
         Result result=new Result("POSTED",posted);
+        jdbc.sql("UPDATE statement_reviews SET consumed_at=UTC_TIMESTAMP(6),selection_hash=:selection,result_json=:result WHERE token_hash=:token")
+                .param("selection",selectionHash).param("result",json.writeValueAsString(result))
+                .param("token",hash(input.reviewToken())).update();
+        return result;
+    }
+
+    /** Claim one reviewed bank row against an existing movement without creating another transaction. */
+    @Transactional
+    public MatchResult match(long user,Match input){
+        if(input==null || input.reviewToken()==null || input.reviewToken().length()>100 ||
+                input.line()==null || input.line()<2 || input.transactionId()==null || input.transactionId()<=0 ||
+                input.expectedRevision()==null || input.expectedRevision()<0)
+            throw invalid("Choose one reviewed statement row and its current transaction");
+        jdbc.sql("SELECT id FROM users WHERE id=:user FOR UPDATE").param("user",user).query(Long.class)
+                .optional().orElseThrow(()->new ResponseStatusException(HttpStatus.UNAUTHORIZED));
+        Batch batch=jdbc.sql("SELECT user_id,account_id,rows_json,expires_at,selection_hash,result_json FROM statement_reviews WHERE token_hash=:token FOR UPDATE")
+                .param("token",hash(input.reviewToken())).query((rs,n)->new Batch(rs.getLong(1),rs.getLong(2),rs.getString(3),
+                        rs.getTimestamp(4).toInstant(),rs.getString(5),rs.getString(6))).optional()
+                .orElseThrow(()->conflict("Statement review expired or missing"));
+        if(batch.user()!=user)throw conflict("Statement review belongs to another account");
+        String selectionHash=hash("MATCH|"+input.line()+"|"+input.transactionId()+"|"+input.expectedRevision());
+        if(batch.selectionHash()!=null){
+            if(!batch.selectionHash().equals(selectionHash))throw conflict("This review was already used differently");
+            return new MatchResult("ALREADY_MATCHED",input.transactionId());
+        }
+        if(batch.expires().isBefore(Instant.now()))throw conflict("Statement review expired; compare again");
+        Account account=account(user,batch.account());supported(account);
+        List<Row> rows=readRows(batch.rowsJson());
+        Row row=rows.stream().filter(item->item.line()==input.line()).findFirst()
+                .orElseThrow(()->invalid("Statement row not found"));
+        if(!"POSSIBLE_MATCH".equals(status(user,account.id(),row,frequencies(rows))))
+            throw conflict("Statement row is no longer a unique possible match; compare again");
+        List<Candidate> matches=candidates(user,account.id(),row);
+        if(matches.size()!=1 || matches.getFirst().claimed() || matches.getFirst().id()!=input.transactionId() ||
+                matches.getFirst().revision()!=input.expectedRevision())
+            throw conflict("Transaction changed; compare the statement again");
+        jdbc.sql("INSERT INTO statement_posted_rows(user_id,account_id,row_hash,transaction_id,created_at,match_kind) " +
+                        "VALUES(:user,:account,:hash,:transaction,UTC_TIMESTAMP(6),'MATCHED')")
+                .param("user",user).param("account",account.id()).param("hash",row.hash())
+                .param("transaction",input.transactionId()).update();
+        MatchResult result=new MatchResult("MATCHED",input.transactionId());
         jdbc.sql("UPDATE statement_reviews SET consumed_at=UTC_TIMESTAMP(6),selection_hash=:selection,result_json=:result WHERE token_hash=:token")
                 .param("selection",selectionHash).param("result",json.writeValueAsString(result))
                 .param("token",hash(input.reviewToken())).update();

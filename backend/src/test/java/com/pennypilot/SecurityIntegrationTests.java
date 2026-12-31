@@ -169,7 +169,7 @@ class SecurityIntegrationTests extends MySqlIntegrationTest {
         var exported=call("GET","/api/privacy/export",bearer(token),null);
         assertEquals(200,exported.statusCode());assertTrue(exported.headers().firstValue("Content-Disposition").orElse("").contains("attachment"));
         assertEquals("no-store",exported.headers().firstValue("Cache-Control").orElse(""));
-        var data=body(exported);assertEquals(12,data.get("version").asInt());
+        var data=body(exported);assertEquals(13,data.get("version").asInt());
         assertEquals(owner.getEmail(),data.get("profile").get("email").asText());
         assertEquals(1,data.get("accounts").size());assertEquals(1,data.get("transactions").size());
         assertEquals(1,data.get("refunds").size());assertEquals(1,data.get("budgets").size());
@@ -972,6 +972,50 @@ class SecurityIntegrationTests extends MySqlIntegrationTest {
                 .param("user",owner.getId()).query(Integer.class).single());
         assertEquals(0,jdbc.sql("SELECT COUNT(*) FROM statement_posted_rows WHERE user_id=:user")
                 .param("user",owner.getId()).query(Integer.class).single());
+    }
+    @Test void statementRowMatchesExistingEntryOnceWithoutPostingCash() throws Exception {
+        jdbc.sql("UPDATE users SET onboarded=1 WHERE id=:user").param("user",owner.getId()).update();
+        String date=java.time.LocalDate.now(java.time.ZoneId.of("Asia/Kolkata")).minusDays(2).toString();
+        String occurred=java.time.LocalDate.parse(date).atTime(12,0)
+                .atZone(java.time.ZoneId.of("Asia/Kolkata")).toInstant().toString();
+        JsonNode transaction=body(call("POST","/api/transactions",bearer(token),json.writeValueAsString(Map.of(
+                "type","EXPENSE","amount","9.00","sourceAccountId",account,
+                "description","Fictional shop","occurredAt",occurred))));
+        long id=transaction.get("id").asLong();
+        String input=json.writeValueAsString(Map.of("accountId",account,"rows",List.of(
+                Map.of("date",date,"description","Different bank wording","debit","9.00"))));
+        JsonNode preview=body(call("POST","/api/statements/review",bearer(token),input));
+        JsonNode row=preview.get("rows").get(0);
+        assertEquals("POSSIBLE_MATCH",row.get("status").asText());
+        assertEquals(id,row.get("candidateTransactionId").asLong());
+        String match=json.writeValueAsString(Map.of("reviewToken",preview.get("reviewToken").asText(),
+                "line",2,"transactionId",id,"expectedRevision",row.get("candidateRevision").asLong()));
+        assertEquals(409,call("POST","/api/statements/match",bearer(otherToken),match).statusCode());
+        assertEquals(409,call("POST","/api/statements/match",bearer(token),json.writeValueAsString(Map.of(
+                "reviewToken",preview.get("reviewToken").asText(),"line",2,"transactionId",id,
+                "expectedRevision",row.get("candidateRevision").asLong()+1))).statusCode());
+        assertEquals(200,call("POST","/api/statements/match",bearer(token),match).statusCode());
+        assertEquals("ALREADY_MATCHED",body(call("POST","/api/statements/match",bearer(token),match)).get("status").asText());
+        assertEquals("ALREADY_MATCHED",body(call("POST","/api/statements/review",bearer(token),input))
+                .get("rows").get(0).get("status").asText());
+        String alternate=json.writeValueAsString(Map.of("accountId",account,"rows",List.of(
+                Map.of("date",date,"description","Another wording for same movement","debit","9.00"))));
+        JsonNode possibleDuplicate=body(call("POST","/api/statements/review",bearer(token),alternate));
+        assertEquals("AMBIGUOUS",possibleDuplicate.get("rows").get(0).get("status").asText());
+        assertEquals(409,call("POST","/api/statements/confirm",bearer(token),json.writeValueAsString(Map.of(
+                "reviewToken",possibleDuplicate.get("reviewToken").asText(),"selections",List.of(Map.of(
+                        "line",2,"type","EXPENSE"))))).statusCode());
+        assertEquals("MATCHED",jdbc.sql("SELECT match_kind FROM statement_posted_rows WHERE user_id=:user AND transaction_id=:id")
+                .param("user",owner.getId()).param("id",id).query(String.class).single());
+        assertEquals(200,call("POST","/api/security/reauth",bearer(token),
+                "{\"password\":\"Test-only-Password1!\"}").statusCode());
+        JsonNode export=body(call("GET","/api/privacy/export",bearer(token),null));
+        assertEquals(13,export.get("version").asInt());
+        assertEquals("MATCHED",export.get("statementPostedRows").get(0).get("match_kind").asText());
+        assertEquals(1,jdbc.sql("SELECT COUNT(*) FROM transactions WHERE user_id=:user")
+                .param("user",owner.getId()).query(Integer.class).single());
+        assertEquals(0,new java.math.BigDecimal("91.00").compareTo(jdbc.sql("SELECT balance FROM accounts WHERE id=:account")
+                .param("account",account).query(java.math.BigDecimal.class).single()));
     }
     @Test void simultaneousStatementReviewsCannotPostTheSameRowTwice() throws Exception {
         jdbc.sql("UPDATE users SET onboarded=1 WHERE id=:user").param("user",owner.getId()).update();

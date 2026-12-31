@@ -26,4 +26,10 @@ public class StatementImportController {
         return ResponseEntity.ok().header(HttpHeaders.CACHE_CONTROL,"no-store")
                 .body(imports.confirm((Long)auth.getPrincipal(),input));
     }
+    @PostMapping("/match")
+    public ResponseEntity<StatementImportService.MatchResult> match(Authentication auth,
+            @RequestBody StatementImportService.Match input){
+        return ResponseEntity.ok().header(HttpHeaders.CACHE_CONTROL,"no-store")
+                .body(imports.match((Long)auth.getPrincipal(),input));
+    }
 }

@@ -95,6 +95,26 @@ class BackupValidationTests {
         var unsupported=core();rows(unsupported,"friends").add(Map.of("id",10,"name","Fictional friend"));
         assertThrows(ResponseStatusException.class,()->restorable(unsupported));
     }
+    @Test void reviewedStatementMatchKindSurvivesRestoreAndRejectsInvalidLinks(){
+        var data=core();data.put("version",13);
+        for(var entry:rows(data,"transactions"))for(String field:List.of("native_amount","native_currency","ledger_per_native","conversion_date"))
+            entry.put(field,null);
+        rows(data,"refunds").get(0).put("native_amount",null);
+        rows(data,"statementPostedRows").add(new LinkedHashMap<>(Map.of("account_id",1,
+                "row_hash","a".repeat(64),"transaction_id",3,"match_kind","MATCHED",
+                "created_at","2026-12-29T02:00:00Z")));
+        assertDoesNotThrow(()->restorable(data));
+        var missing=copy(data);rows(missing,"statementPostedRows").get(0).remove("match_kind");
+        assertThrows(ResponseStatusException.class,()->restorable(missing));
+        var unknown=copy(data);rows(unknown,"statementPostedRows").get(0).put("match_kind","OTHER");
+        assertThrows(ResponseStatusException.class,()->restorable(unknown));
+        var duplicate=copy(data);rows(duplicate,"statementPostedRows").add(new LinkedHashMap<>(Map.of(
+                "account_id",1,"row_hash","b".repeat(64),"transaction_id",3,"match_kind","MATCHED",
+                "created_at","2026-12-29T02:00:00Z")));
+        assertThrows(ResponseStatusException.class,()->restorable(duplicate));
+        var older=copy(data);older.put("version",12);rows(older,"statementPostedRows").get(0).remove("match_kind");
+        assertDoesNotThrow(()->restorable(older));
+    }
     @Test void manualValuationRatesRequireVersionSevenValidPairAndDate(){
         var valid=core();valid.put("version",7);
         rows(valid,"valuationRates").add(new LinkedHashMap<>(Map.of("id",60,"currency","USD",

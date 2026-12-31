@@ -145,6 +145,20 @@ async function main() {
   const repeated = await request('statements/review', 'POST', {accountId: bank.id, rows: mapped});
   assert.equal(repeated.rows[0].status, 'ALREADY_POSTED');
 
+  const existing=(await request('transactions','POST',{type:'EXPENSE',amount:'4.00',sourceAccountId:bank.id,
+    description:'Fictional stationery',occurredAt:date+'T06:30:00Z',clientRequestId:randomUUID()},201)).id;
+  const matchRows=[{date,description:'Different bank wording for stationery',debit:'4.00'}];
+  const matchPreview=await request('statements/review','POST',{accountId:bank.id,rows:matchRows});
+  assert.equal(matchPreview.rows[0].status,'POSSIBLE_MATCH');
+  assert.equal(matchPreview.rows[0].candidateTransactionId,existing);
+  const balanceBeforeMatch=(await request('accounts')).find(account=>account.id===bank.id).exactBalance;
+  const matchRequest={reviewToken:matchPreview.reviewToken,line:matchPreview.rows[0].line,
+    transactionId:existing,expectedRevision:matchPreview.rows[0].candidateRevision};
+  assert.equal((await request('statements/match','POST',matchRequest)).status,'MATCHED');
+  assert.equal((await request('statements/match','POST',matchRequest)).status,'ALREADY_MATCHED');
+  assert.equal((await request('accounts')).find(account=>account.id===bank.id).exactBalance,balanceBeforeMatch);
+  assert.equal((await request('statements/review','POST',{accountId:bank.id,rows:matchRows})).rows[0].status,'ALREADY_MATCHED');
+
   const usd = (await request('accounts', 'POST',
     {name: 'Fictional USD', type: 'BANK', currency: 'USD', initialBalance: '10.00'}, 201)).id;
   const foreignExpense = (await request('transactions', 'POST', {
@@ -252,7 +266,7 @@ async function main() {
   assert.equal(backupPreview.restoreAvailable,false,'Nonempty fictional account must not be overwritten');
   await request('auth/logout', 'POST', {}, 204);
   await request('accounts', 'GET', undefined, 401);
-  console.log('Lesson 11 local fixture passed: email, onboarding, recurring correction and successor, loan corrections, direction-marked statement, refunds, group allocation, reviewed UPI cash match and encrypted backup preview.');
+  console.log('Lesson 11 local fixture passed: email, onboarding, recurring correction and successor, loan corrections, statement posting and existing match, refunds, group allocation, reviewed UPI cash match and encrypted backup preview.');
 }
 
 main().catch(error => { console.error(error.message); process.exitCode = 1; });

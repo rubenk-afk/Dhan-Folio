@@ -14,13 +14,14 @@ export default function StatementReview({token,run,busy,close,hidden}){
   const [accounts,setAccounts]=useState([]),[transactions,setTransactions]=useState([]),[categories,setCategories]=useState([]);
   const [account,setAccount]=useState(null),[input,setInput]=useState(''),[rows,setRows]=useState(null),[message,setMessage]=useState('');
   const [review,setReview]=useState(null),[selected,setSelected]=useState({}),[categoryByLine,setCategoryByLine]=useState({});
+  const [matchReview,setMatchReview]=useState(null);
   const [columns,setColumns]=useState(null),[mapping,setMapping]=useState(null),[mappedPreview,setMappedPreview]=useState(null);
   const [fileName,setFileName]=useState(null);
   const [actual,setActual]=useState(''),[note,setNote]=useState(''),[balanceReview,setBalanceReview]=useState(null);
   useEffect(()=>{if(!hidden)run(async()=>{const [a,t,c]=await Promise.all([request('accounts',token),request('transactions',token),request('categories',token)]);
     setAccounts(a);setTransactions(t);setCategories(c);setAccount(a[0]?.id??null);});},[hidden]);
   const action=(label,go,disabled=false)=><Button label={label} style={s.link} disabled={busy||disabled} onPress={go}><Text style={s.linkText}>{label}</Text></Button>;
-  function clearReview(){setRows(null);setReview(null);setSelected({});setCategoryByLine({});setMessage('');}
+  function clearReview(){setRows(null);setReview(null);setSelected({});setCategoryByLine({});setMatchReview(null);setMessage('');}
   async function chooseFile(){
     const picked=await DocumentPicker.getDocumentAsync({type:'*/*',multiple:false,copyToCacheDirectory:true,base64:false});
     if(picked.canceled)return;
@@ -48,7 +49,7 @@ export default function StatementReview({token,run,busy,close,hidden}){
         JSON.stringify(mappedPreview.mapping)!==JSON.stringify(mapping))
       throw Error('Review the column mapping again before comparing.');
     const result=await request('statements/review',token,{accountId:account,rows:statement.toReviewRows(input,mapping)});
-    setReview(result);setRows(result.rows);setSelected({});setCategoryByLine({});
+    setReview(result);setRows(result.rows);setSelected({});setCategoryByLine({});setMatchReview(null);
     setMessage('Server review only. Select unmatched rows below; nothing has been posted.');
   }
   async function postSelected(){
@@ -61,6 +62,14 @@ export default function StatementReview({token,run,busy,close,hidden}){
     setRows(rows.map(r=>selected[r.line]?{...r,status:'ALREADY_POSTED'}:r));
     setReview(null);setSelected({});setCategoryByLine({});
     setMessage(result.posted.length+' selected row'+(result.posted.length===1?'':'s')+' recorded. Compare again for current matches.');
+  }
+  async function matchExisting(){
+    if(!review || !matchReview)throw Error('Compare the statement and review one existing entry first.');
+    const result=await request('statements/match',token,{reviewToken:review.reviewToken,
+      line:matchReview.line,transactionId:matchReview.transactionId,expectedRevision:matchReview.revision});
+    setRows(rows.map(r=>r.line===matchReview.line?{...r,status:'ALREADY_MATCHED'}:r));
+    setReview(null);setSelected({});setMatchReview(null);
+    setMessage('Statement row matched to existing entry #'+result.transactionId+'. The account balance was not changed. Compare again for other rows.');
   }
   async function exportCsv(){
     if(account==null)throw Error('Choose an account.');
@@ -93,7 +102,7 @@ export default function StatementReview({token,run,busy,close,hidden}){
     <Text style={s.muted}>Show amounts on the dashboard before comparing or exporting financial data.</Text></View>;
   return <View>{action('Back to Profile',close)}
     <Text style={s.heading}>Compare statement CSV</Text>
-    <Text style={s.muted}>Choose a UTF-8 CSV file up to 1 MB or paste up to 500 statement rows. Review separate debit and credit columns, one signed amount, or an amount with a direction marker. Choose YYYY-MM-DD or DD/MM/YYYY for the whole file. Amounts use two decimal places. Comparing is read-only. Only selected unmatched rows post after explicit confirmation.</Text>
+    <Text style={s.muted}>Choose a UTF-8 CSV file up to 1 MB or paste up to 500 statement rows. Review separate debit and credit columns, one signed amount, or an amount with a direction marker. Choose YYYY-MM-DD or DD/MM/YYYY for the whole file. Amounts use two decimal places. Comparing is read-only. Explicitly match a unique possible entry without moving cash, or select unmatched rows to post.</Text>
     <Text style={s.field}>Account</Text>
     {accounts.map(a=><View key={a.id}>{action((a.id===account?'✓ ':'')+a.name+' · '+a.currency+' · '+a.balance,()=>{setAccount(a.id);clearReview();setMappedPreview(null);setBalanceReview(null);})}</View>)}
     <Text style={s.field}>Statement CSV</Text>
@@ -153,15 +162,28 @@ export default function StatementReview({token,run,busy,close,hidden}){
       {rows.map(r=><View key={r.line} style={s.item}><View style={spread}><Text style={[s.title,{flex:1}]}>{r.date} · {r.description}</Text>
         <Text>{r.side==='DEBIT'?'−':'+'}{r.amount} · {r.status.replaceAll('_',' ').toLowerCase()}</Text></View>
         <Text style={s.muted}>{r.type} · {review?.accountName||accounts.find(a=>a.id===account)?.name} · {review?.currency||accounts.find(a=>a.id===account)?.currency}</Text>
+        {review && r.status==='POSSIBLE_MATCH' && r.candidateTransactionId && <>
+          <Text style={s.muted}>Possible ledger entry #{r.candidateTransactionId} · {r.candidateDescription||'No description'} · revision {r.candidateRevision}. The bank's wording may differ; check the real account before linking.</Text>
+          {action('Review match to existing entry #'+r.candidateTransactionId,()=>{setSelected({});setMatchReview({line:r.line,
+            transactionId:r.candidateTransactionId,revision:r.candidateRevision,date:r.date,side:r.side,
+            amount:r.amount,description:r.description,ledgerDescription:r.candidateDescription});})}
+        </>}
         {review && r.status==='UNMATCHED' && <>
-          {action(selected[r.line]?'✓ Selected for posting':'Select this unmatched row',()=>setSelected(previous=>({...previous,[r.line]:!previous[r.line]})))}
+          {action(selected[r.line]?'✓ Selected for posting':'Select this unmatched row',()=>{setMatchReview(null);setSelected(previous=>({...previous,[r.line]:!previous[r.line]}));})}
           {selected[r.line] && <><Text style={s.field}>Category · {r.type}</Text>
             {action(categoryByLine[r.line]==null?'✓ No category':'No category',()=>setCategoryByLine(previous=>({...previous,[r.line]:null})))}
             {categories.filter(c=>c.type===r.type && !c.archived).map(c=>
               <View key={c.id}>{action((categoryByLine[r.line]===c.id?'✓ ':'')+c.name,()=>setCategoryByLine(previous=>({...previous,[r.line]:c.id})))}</View>)}</>}
         </>}
       </View>)}
-      <Text style={s.muted}>A possible match is not proof of bank settlement. Matched, ambiguous and previously posted rows cannot be posted here. Transfers require separate manual review.</Text>
+      <Text style={s.muted}>A possible match is not proof of bank settlement. Previously matched, ambiguous and posted rows cannot be posted here. Transfers require separate manual review.</Text>
+      {review && matchReview && <View style={s.item}>
+        <Text style={s.title}>Confirm one existing match</Text>
+        <Text style={s.muted}>Bank row {matchReview.line}: {matchReview.date} · {matchReview.description} · {matchReview.side} {matchReview.amount}</Text>
+        <Text style={s.muted}>Existing ledger entry #{matchReview.transactionId}: {matchReview.ledgerDescription||'No description'}</Text>
+        <Text style={s.warning}>Confirm only after checking the bank and ledger. This saves the row fingerprint and prevents duplicate import; it does not change the account balance.</Text>
+        {action('Confirm match without posting',()=>run(matchExisting))}
+      </View>}
       {review && Object.values(selected).filter(Boolean).length>0 && <View style={s.item}>
         <Text style={s.title}>Confirm {Object.values(selected).filter(Boolean).length} selected row(s)</Text>
         <Text style={s.warning}>These entries will change the selected account balance. The server rechecks duplicates and available funds; the whole selection succeeds or none is posted.</Text>

@@ -70,7 +70,7 @@ public class BackupRestoreService {
                     "received_at","reference_id","confirmed_reference_id","status","reviewed_at",
                     "linked_transaction_id","source_package","possible_duplicate_of_capture_id")),
             Map.entry("receipts",Set.of("id","transaction_id","shared_expense_id","upi_capture_id","media_type","image")),
-            Map.entry("statementPostedRows",Set.of("account_id","row_hash","transaction_id","created_at")));
+            Map.entry("statementPostedRows",Set.of("account_id","row_hash","transaction_id","created_at","match_kind")));
     private final JdbcClient jdbc;
     private final JsonMapper json;
     private final EncryptedBackupService backups;
@@ -170,7 +170,7 @@ public class BackupRestoreService {
     static void validateRestorable(JsonNode root){
         EncryptedBackupService.validate(root);
         int version=root.path("version").asInt();
-        if(version!=4 && version!=5 && version!=6 && version!=7 && version!=8 && version!=9 && version!=10 && version!=11 && version!=12)throw conflict("This older backup has incomplete duplicate or timestamp history; create a fresh backup before restoring");
+        if(version!=4 && version!=5 && version!=6 && version!=7 && version!=8 && version!=9 && version!=10 && version!=11 && version!=12 && version!=13)throw conflict("This older backup has incomplete duplicate or timestamp history; create a fresh backup before restoring");
         Set<String> rootFields=new HashSet<>(Set.of("format","version","exportedAt","profile"));
         rootFields.addAll(Set.of(SECTIONS));
         if(!rootFields.containsAll(root.propertyNames()))throw conflict("Backup has fields this restore version does not understand");
@@ -612,10 +612,17 @@ public class BackupRestoreService {
             if(!receiptTargets.add(target))throw invalid("Duplicate receipt target");
             receiptImage(row);
         }
+        Set<Long> claimedStatementTransactions=new HashSet<>();
         for(JsonNode row:root.path("statementPostedRows")){
             long account=id(row,"account_id"),transaction=id(row,"transaction_id");
             JsonNode entry=transactions.get(transaction);String fingerprint=string(row,"row_hash",64,false);
+            if(version>=13 && !row.has("match_kind"))throw invalid("Missing statement match kind");
+            if(version<13 && row.has("match_kind"))throw invalid("Statement match kind needs a newer backup version");
+            String kind=version>=13?string(row,"match_kind",8,false):"POSTED";
+            oneOf(kind,"statement match kind",Set.of("POSTED","MATCHED"));
             if(!fingerprint.matches("[0-9a-f]{64}") || entry==null ||
+                    !claimedStatementTransactions.add(transaction) ||
+                    "MATCHED".equals(kind) && time(entry,"deleted_at",true)!=null ||
                     !("EXPENSE".equals(entry.path("type").asText()) && optionalId(entry,"source_account_id")!=null &&
                             optionalId(entry,"source_account_id")==account ||
                       "INCOME".equals(entry.path("type").asText()) && optionalId(entry,"destination_account_id")!=null &&
@@ -869,11 +876,12 @@ public class BackupRestoreService {
                 .param("expense",mapped(shared,optionalId(row,"shared_expense_id")))
                 .param("capture",mapped(captures,optionalId(row,"upi_capture_id")))
                 .param("type",string(row,"media_type",16,false)).param("image",receiptImage(row)).update();
-        for(JsonNode row:snapshot.path("statementPostedRows"))jdbc.sql("INSERT INTO statement_posted_rows(user_id,account_id,row_hash,transaction_id,created_at) VALUES(:user,:account,:hash,:transaction,:created)")
+        for(JsonNode row:snapshot.path("statementPostedRows"))jdbc.sql("INSERT INTO statement_posted_rows(user_id,account_id,row_hash,transaction_id,created_at,match_kind) VALUES(:user,:account,:hash,:transaction,:created,:kind)")
                 .param("user",user).param("account",mapped(accounts,id(row,"account_id")))
                 .param("hash",string(row,"row_hash",64,false))
                 .param("transaction",mapped(transactions,id(row,"transaction_id")))
-                .param("created",time(row,"created_at",false)).update();
+                .param("created",time(row,"created_at",false))
+                .param("kind",snapshot.path("version").asInt()>=13?string(row,"match_kind",8,false):"POSTED").update();
         jdbc.sql("UPDATE backup_restore_grants SET consumed_at=UTC_TIMESTAMP(6) WHERE token_hash=:token")
                 .param("token",hash(token)).update();
         Map<String,Integer> restored=new LinkedHashMap<>();
