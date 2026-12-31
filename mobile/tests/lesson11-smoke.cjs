@@ -203,6 +203,15 @@ async function main() {
     {categoryId:mealCategory,expectedRevision:mealBefore.revision},409);
   assert.equal((await request('transactions/'+meal)).categoryId,mealCategory);
   assert.equal((await mealBudget()).exactSpent,'60.00');
+  const linkedBefore=await request('transactions/'+meal);
+  await request('transactions/'+meal,'PATCH',{expectedRevision:linkedBefore.revision,
+    description:'Reviewed fictional shared meal',merchant:'Fictional merchant',note:'Reviewed details'},204);
+  await request('transactions/'+meal,'PATCH',{expectedRevision:linkedBefore.revision,
+    description:'Stale overwrite'},409);
+  const linkedAfter=await request('transactions/'+meal);
+  assert.equal(linkedAfter.description,'Reviewed fictional shared meal');
+  assert.equal(linkedAfter.occurredAt,linkedBefore.occurredAt);
+  assert.equal((await mealBudget()).exactSpent,'60.00');
   assert.equal((await request('accounts')).find(account=>account.id===bank.id).exactBalance,beforeAllocation);
   await request(allocationPath, 'POST', {...allocation, settlementIds: [first, third]}, 409);
   assert.equal((await request(groupPath + '/settlements')).find(row => row.id === third).linkedTransactionId, null);

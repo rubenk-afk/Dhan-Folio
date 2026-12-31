@@ -33,6 +33,7 @@ export default function LedgerManager({initial,token,currency,hidden,run,busy,cl
   const [archiveConfirm,setArchiveConfirm]=useState(false);
   const [refundReview,setRefundReview]=useState(null);
   const [categoryReview,setCategoryReview]=useState(undefined);
+  const [detailsReviewed,setDetailsReviewed]=useState(false);
   async function load(showArchived=archived,showTrash=trashView) {
     const path=accounts?(showArchived?'accounts/archived':'accounts'):(showTrash?'transactions/trash':'transactions');
     let rows,offlineFallback=false;
@@ -54,10 +55,10 @@ export default function LedgerManager({initial,token,currency,hidden,run,busy,cl
       try {setAccountRows(offlineFallback?offlineCache.dashboard.accounts:await request('accounts',token));}
       catch(e) {if(e.status!==0 || !offlineCache) throw e;setAccountRows(offlineCache.dashboard.accounts);}
     }
-    setItems(rows);setArchived(showArchived);setTrashView(showTrash);setDraft(null);setArchiveConfirm(false);setTrashConfirm(false);setRefundReview(null);setCategoryReview(undefined);
+    setItems(rows);setArchived(showArchived);setTrashView(showTrash);setDraft(null);setArchiveConfirm(false);setTrashConfirm(false);setRefundReview(null);setCategoryReview(undefined);setDetailsReviewed(false);
   }
   useEffect(()=>{run(()=>load(false));},[]);
-  function edit(key,value){setDraft({...draft,[key]:value});}
+  function edit(key,value){setDraft({...draft,[key]:value});setDetailsReviewed(false);}
   async function mutate(kind,payload,path,method) {
     if(offlineCache?.pending.some(entry=>entry.kind && String(entry.id)===String(draft.id)))
       throw Error('Resolve the earlier saved change to this transaction before editing it again.');
@@ -89,7 +90,7 @@ export default function LedgerManager({initial,token,currency,hidden,run,busy,cl
       if(refreshOffline)await refreshOffline();
       await load();return;
     }
-    if(changed || (!accounts && draft.paymentSource==='MANUAL' && offlineLedger)){
+    if(changed){
       const amount=decimal(draft.amountEdit===undefined?draft.exactAmount:draft.amountEdit);
       if(!amount) throw Error('Enter a positive amount with up to two decimal places.');
       const key=draft.editKey||randomUUID();setDraft({...draft,editKey:key});
@@ -98,8 +99,10 @@ export default function LedgerManager({initial,token,currency,hidden,run,busy,cl
         occurredAt:draft.occurredAt},path+'/financial','PATCH');
       if(!applied){setDraft(null);return;}
     }else {
-      if(!accounts && offlineLedger && !token?.accessToken)
-        throw Error('Linked transaction details need an online connection.');
+      if(!accounts && !token?.accessToken)
+        throw Error('Transaction details need an online connection.');
+      if(!accounts && !detailsReviewed)
+        throw Error('Review the details before saving.');
       await request(path,token,payload,'PATCH');
       if(refreshOffline) await refreshOffline();
     }
@@ -124,6 +127,8 @@ export default function LedgerManager({initial,token,currency,hidden,run,busy,cl
     await load(false,false);
   }
   const rows=(items || []).filter(r=>(accounts?r.name:[r.description,r.type,r.merchant,r.note].join(' ')).toLowerCase().includes(search.toLowerCase()));
+  const financialChanged=!!draft&&!accounts&&((draft.amountEdit!==undefined&&draft.amountEdit!==draft.exactAmount)||
+    draft.sourceAccountId!==draft.originalSourceId||draft.destinationAccountId!==draft.originalDestinationId);
   return <View>
     <Action label={backLabel} disabled={busy} go={close}/>
     <Text style={s.heading}>{accounts?'Manage accounts':'Transaction history'}</Text>
@@ -191,7 +196,9 @@ export default function LedgerManager({initial,token,currency,hidden,run,busy,cl
             })}/>
             <Action label="Cancel category change" disabled={busy} go={()=>setCategoryReview(undefined)}/>
           </View>}</>}
-        <Action label="Save changes" disabled={busy} go={()=>run(save)}/>
+        {!accounts&&detailsReviewed&&!financialChanged&&<Text style={s.warning}>Confirm description: {draft.description}; merchant: {draft.merchant||'none'}; note: {draft.note||'none'}. Amount, accounts and transaction date stay unchanged. Current category: {categories.find(c=>c.id===draft.categoryId)?.name||'Uncategorized'}.</Text>}
+        <Action label={accounts||financialChanged?'Save changes':detailsReviewed?'Confirm detail changes':'Review detail changes'} disabled={busy}
+          go={()=>accounts||financialChanged||detailsReviewed?run(save):setDetailsReviewed(true)}/>
         {!accounts && draft.type==='EXPENSE' && draft.paymentSource==='MANUAL' &&
           <Action label="Review a received refund" disabled={busy} go={()=>run(openRefundReview)}/>}
         {!accounts&&<Action label={trashConfirm?'Confirm move to trash':'Move to trash'} disabled={busy} go={()=>{
@@ -215,7 +222,7 @@ export default function LedgerManager({initial,token,currency,hidden,run,busy,cl
       <Field label={accounts?'Find account':'Search description, type, merchant or note'} value={search} change={setSearch} max={255}/>
       {items===null ? <Action label={busy?'Loading…':'Load list'} disabled={busy} go={()=>run(()=>load())}/> :
         !rows.length ? <Text style={s.muted}>No matching {accounts?'accounts':'transactions'}.</Text> :
-        rows.map(r=><Button key={r.id} label={accounts?r.name:r.description} style={s.item} disabled={busy} onPress={()=>{setDraft({...r,originalSourceId:r.sourceAccountId,originalDestinationId:r.destinationAccountId});setTrashConfirm(false);setRefundReview(null);setCategoryReview(undefined);}}>
+        rows.map(r=><Button key={r.id} label={accounts?r.name:r.description} style={s.item} disabled={busy} onPress={()=>{setDraft({...r,originalSourceId:r.sourceAccountId,originalDestinationId:r.destinationAccountId});setTrashConfirm(false);setRefundReview(null);setCategoryReview(undefined);setDetailsReviewed(false);}}>
           <Text style={s.title}>{accounts?r.name:r.description}</Text><Text style={s.muted}>{r.type} · {money(accounts?r.exactBalance:r.exactAmount||r.amount,accounts?r.currency:currency)}
           {!accounts && ' · '+new Date(trashView?r.deletedAt:r.occurredAt).toLocaleDateString()}</Text></Button>)}
     </>}

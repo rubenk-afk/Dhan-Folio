@@ -12,6 +12,7 @@ public class UpdateTransactionRequest {
             message = "Description cannot exceed 255 characters"
     )
     private String description;
+    @jakarta.validation.constraints.NotNull(message = "Refresh the transaction before editing")
     private Long expectedRevision;
     public Long getExpectedRevision() { return expectedRevision; }
     public void setExpectedRevision(Long value) { expectedRevision=value; }

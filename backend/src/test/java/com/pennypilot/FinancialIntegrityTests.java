@@ -247,8 +247,13 @@ class FinancialIntegrityTests extends MySqlIntegrationTest {
                 new MatchGroupSettlementRequest(cash,0L));
         status(404,()->settlements.createFromCashEntry(other,group,request));
         var recorded=settlements.createFromCashEntry(user,group,request);
-        var metadata=new UpdateTransactionRequest();metadata.setDescription("Reviewed partial cash entry");
+        var metadata=new UpdateTransactionRequest();metadata.setDescription("Reviewed partial cash entry");metadata.setExpectedRevision(0L);
         transactions.updateTransaction(user,cash,metadata);
+        var stale=new UpdateTransactionRequest();stale.setDescription("Stale correction");stale.setExpectedRevision(0L);
+        status(409,()->transactions.updateTransaction(user,cash,stale));
+        var movedDate=new UpdateTransactionRequest();movedDate.setDescription("Changed cash date");movedDate.setExpectedRevision(1L);
+        movedDate.setOccurredAt(java.time.Instant.now().minus(java.time.Duration.ofDays(2)));
+        status(409,()->transactions.updateTransaction(user,cash,movedDate));
         assertEquals(recorded.id(),settlements.createFromCashEntry(user,group,request).id());
         status(409,()->settlements.createFromCashEntry(user,group,new CreateMatchedGroupSettlementRequest(
                 settlement(UUID.randomUUID(),"15",null),new MatchGroupSettlementRequest(cash,0L))));
@@ -554,7 +559,7 @@ class FinancialIntegrityTests extends MySqlIntegrationTest {
     @Test void transactionKeyRejectsDifferentPayloadButSurvivesMetadataEdit() {
         var r=payment(TransactionType.EXPENSE,"15",bank,null); r.setClientRequestId(UUID.randomUUID());
         Long id=transactions.createTransaction(user,r);
-        var edit=new UpdateTransactionRequest(); edit.setDescription("Edited later"); transactions.updateTransaction(user,id,edit);
+        var edit=new UpdateTransactionRequest(); edit.setDescription("Edited later");edit.setExpectedRevision(0L); transactions.updateTransaction(user,id,edit);
         assertEquals(id,transactions.createTransaction(user,r));
         r.setAmount(new BigDecimal("16")); status(409,()->transactions.createTransaction(user,r)); amount("85",money(bank));
     }

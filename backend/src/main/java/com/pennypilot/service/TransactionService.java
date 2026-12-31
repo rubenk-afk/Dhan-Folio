@@ -439,8 +439,13 @@ public class TransactionService {
         Transaction transaction=entityManager.find(Transaction.class,transactionId,LockModeType.PESSIMISTIC_WRITE);
         if(transaction==null || !transaction.getUser().getId().equals(userId))
             throw new ResponseStatusException(HttpStatus.NOT_FOUND,"Transaction not found");
-        if(request.getExpectedRevision()!=null && request.getExpectedRevision()!=transaction.getRevision())
+        if(transaction.getDeletedAt()!=null)
+            throw new ResponseStatusException(HttpStatus.CONFLICT,"Restore the transaction before editing");
+        if(request.getExpectedRevision()==null || request.getExpectedRevision()!=transaction.getRevision())
             throw new ResponseStatusException(HttpStatus.CONFLICT,"Transaction changed; refresh before editing");
+        if(request.getOccurredAt()!=null && hasFinancialLinks(transactionId) &&
+                !validatedDate(request.getOccurredAt()).equals(transaction.getOccurredAt()))
+            throw new ResponseStatusException(HttpStatus.CONFLICT,"Linked transaction date cannot be changed");
 
         // STEP 2: Validate description
         String description = request.getDescription();
