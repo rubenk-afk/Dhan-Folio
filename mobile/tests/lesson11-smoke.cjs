@@ -131,6 +131,23 @@ async function main() {
     requestId:randomUUID(),accountId:bank.id,amount:'1.00',
   },409);
 
+  const loanWithHistory=(await request('loans','POST',{requestId:randomUUID(),accountId:bank.id,
+    direction:'BORROWED',party:'Fictional corrected opening',amount:'10.00'})).id;
+  await request('loans/'+loanWithHistory+'/interest','POST',
+    {requestId:randomUUID(),accountId:bank.id,amount:'1.00'});
+  const interestEvent=(await request('loans/'+loanWithHistory+'/events')).find(event=>event.kind==='INTEREST');
+  const openingCorrection={requestId:randomUUID(),expectedLastEventId:interestEvent.id,
+    expectedPrincipal:'10.00',newPrincipal:'12.00'};
+  await request('loans/'+loanWithHistory+'/correct-opening','POST',openingCorrection);
+  await request('loans/'+loanWithHistory+'/correct-opening','POST',openingCorrection);
+  await request('loans/'+loanWithHistory+'/correct-opening','POST',
+    {...openingCorrection,requestId:randomUUID()},409);
+  assert.equal((await request('loans')).find(loan=>loan.id===loanWithHistory).exactOutstanding,'12.00');
+  await request('loans/'+loanWithHistory+'/repay','POST',
+    {requestId:randomUUID(),accountId:bank.id,amount:'12.00'});
+  await request('loans/'+loanWithHistory+'/events/'+interestEvent.id+'/reverse','POST',{requestId:randomUUID()});
+  assert.equal((await request('accounts')).find(account=>account.id===bank.id).exactBalance,beforeCorrection);
+
   const date = new Date(Date.parse(today+'T00:00:00Z')-86400000).toISOString().slice(0,10);
   const csv = 'Booked,Details,Amount,Type\n' + date + ',Fictional tea,12.50,DR';
   const mapped = statement.toReviewRows(csv, {date: 0, description: 1, amount: 2,direction:3,
@@ -294,7 +311,7 @@ async function main() {
   assert.equal(backupPreview.restoreAvailable,false,'Nonempty fictional account must not be overwritten');
   await request('auth/logout', 'POST', {}, 204);
   await request('accounts', 'GET', undefined, 401);
-  console.log('Lesson 11 local fixture passed: email, onboarding, recurring correction and successor, loan corrections, statement posting and reviewed match undo, refunds, group allocation, reviewed UPI cash match and encrypted backup preview.');
+  console.log('Lesson 11 local fixture passed: email, onboarding, recurring correction and successor, loan reversal, opening cancellation and later-activity adjustment, statement review, foreign correction and refund, group allocation, UPI cash match and encrypted backup preview.');
 }
 
 main().catch(error => { console.error(error.message); process.exitCode = 1; });

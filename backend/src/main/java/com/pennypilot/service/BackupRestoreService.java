@@ -171,7 +171,7 @@ public class BackupRestoreService {
     static void validateRestorable(JsonNode root){
         EncryptedBackupService.validate(root);
         int version=root.path("version").asInt();
-        if(version!=4 && version!=5 && version!=6 && version!=7 && version!=8 && version!=9 && version!=10 && version!=11 && version!=12 && version!=13 && version!=14)throw conflict("This older backup has incomplete duplicate or timestamp history; create a fresh backup before restoring");
+        if(version!=4 && version!=5 && version!=6 && version!=7 && version!=8 && version!=9 && version!=10 && version!=11 && version!=12 && version!=13 && version!=14 && version!=15)throw conflict("This older backup has incomplete duplicate or timestamp history; create a fresh backup before restoring");
         Set<String> rootFields=new HashSet<>(Set.of("format","version","exportedAt","profile"));
         rootFields.addAll(Set.of(SECTIONS));
         if(!rootFields.containsAll(root.propertyNames()))throw conflict("Backup has fields this restore version does not understand");
@@ -296,6 +296,7 @@ public class BackupRestoreService {
         Map<Long,JsonNode> loans=new HashMap<>(),loanEvents=new HashMap<>();
         Set<Long> reversedLoanEvents=new HashSet<>();Map<Long,BigDecimal> repayments=new HashMap<>(),cancelledPrincipals=new HashMap<>();
         Set<Long> opened=new HashSet<>(),cancelledLoans=new HashSet<>();Map<Long,Integer> eventCounts=new HashMap<>();
+        Map<Long,BigDecimal> openingPrincipals=new HashMap<>(),principalChanges=new HashMap<>();
         for(JsonNode row:root.path("loans")){
             long loan=id(row,"id"),account=id(row,"opening_account_id");
             String direction=string(row,"direction",8,false);oneOf(direction,"loan direction",Set.of("LENT","BORROWED"));
@@ -313,7 +314,8 @@ public class BackupRestoreService {
             if(cancelledLoans.contains(loan))throw invalid("Cancelled loan has later activity");
             long eventId=id(row,"id");
             String kind=string(row,"kind",8,false);
-            oneOf(kind,"loan event kind",version>=6?Set.of("OPEN","REPAY","INTEREST","REVERSAL"):Set.of("OPEN","REPAY","INTEREST"));
+            oneOf(kind,"loan event kind",version>=15?Set.of("OPEN","REPAY","INTEREST","REVERSAL","ADJUST"):
+                    version>=6?Set.of("OPEN","REPAY","INTEREST","REVERSAL"):Set.of("OPEN","REPAY","INTEREST"));
             BigDecimal value=amount(row,"amount",true),delta=signedAmount(row,"account_delta");
             amount(row,"balance_after",false);
             LocalDateTime eventTime=time(row,"created_at",false);
@@ -338,23 +340,38 @@ public class BackupRestoreService {
             }else{
                 if(!reversalRef.isMissingNode() && !reversalRef.isNull())throw invalid("Unexpected loan reversal reference");
                 String direction=parent.path("direction").asText();
-                BigDecimal expected=("LENT".equals(direction)=="OPEN".equals(kind))?value.negate():value;
-                if(delta.compareTo(expected)!=0)throw invalid("Loan event account movement differs from recorded amount");
+                if("ADJUST".equals(kind)){
+                    if(!opened.contains(loan) || account!=id(parent,"opening_account_id") ||
+                            delta.abs().compareTo(value)!=0)throw invalid("Invalid loan opening adjustment");
+                    principalChanges.merge(loan,"LENT".equals(direction)?delta.negate():delta,BigDecimal::add);
+                    if(openingPrincipals.get(loan).add(principalChanges.get(loan)).signum()<=0)
+                        throw invalid("Loan adjustment removes the full principal");
+                }else{
+                    BigDecimal expected=("LENT".equals(direction)=="OPEN".equals(kind))?value.negate():value;
+                    if(delta.compareTo(expected)!=0)throw invalid("Loan event account movement differs from recorded amount");
+                }
             }
             if("OPEN".equals(kind)){
-                if(!opened.add(loan) || value.compareTo(amount(parent,"principal",true))!=0 ||
+                if(!opened.add(loan) || version<15 && value.compareTo(amount(parent,"principal",true))!=0 ||
                         account!=id(parent,"opening_account_id"))throw invalid("Loan opening event differs from principal");
+                openingPrincipals.put(loan,value);
             }else if("REPAY".equals(kind)){
                 if(!opened.contains(loan))throw invalid("Loan repayment predates opening");
                 repayments.merge(loan,value,BigDecimal::add);
             }else if(!opened.contains(loan))throw invalid("Loan entry predates opening");
+            if(version>=15 && opened.contains(loan) && !cancelledLoans.contains(loan) &&
+                    repayments.getOrDefault(loan,BigDecimal.ZERO).compareTo(openingPrincipals.get(loan)
+                            .add(principalChanges.getOrDefault(loan,BigDecimal.ZERO)))>0)
+                throw invalid("Loan history repays more than its principal at that event");
             loanEvents.put(eventId,row);
             eventCounts.merge(loan,1,Integer::sum);
             add(totals,account,delta);
         }
         for(var entry:loans.entrySet()){
             long loan=entry.getKey();JsonNode row=entry.getValue();
-            if(!opened.contains(loan) || amount(row,"principal",true).subtract(repayments.getOrDefault(loan,BigDecimal.ZERO))
+            if(!opened.contains(loan) || version>=15 && openingPrincipals.get(loan)
+                    .add(principalChanges.getOrDefault(loan,BigDecimal.ZERO)).compareTo(amount(row,"principal",true))!=0 ||
+                    amount(row,"principal",true).subtract(repayments.getOrDefault(loan,BigDecimal.ZERO))
                     .subtract(cancelledPrincipals.getOrDefault(loan,BigDecimal.ZERO))
                     .compareTo(amount(row,"outstanding",false))!=0)throw invalid("Loan outstanding amount differs from events");
         }

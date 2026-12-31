@@ -38,6 +38,8 @@ public class LoanGoalService {
     }
     public record SaveGoal(Long accountId, String name, BigDecimal target) {}
     public record ReverseLoanEvent(UUID requestId) {}
+    public record CorrectOpening(UUID requestId, Long expectedLastEventId,
+                                 BigDecimal expectedPrincipal, BigDecimal newPrincipal) {}
     private record Account(long id, BigDecimal balance, String type, boolean archived) {}
     private record Existing(long loanId, String fingerprint) {}
 
@@ -229,6 +231,54 @@ public class LoanGoalService {
                 .param("key",input.requestId().toString()).param("fingerprint",fingerprint)
                 .param("amount",opening[3]).param("delta",delta).param("balance",account.balance().add(delta))
                 .param("opening",opening[0]).param("created",now()).update();
+        return loanId;
+    }
+    /** Record a present-day cash and principal adjustment; keep opening and subsequent events immutable. */
+    @Transactional
+    public long correctOpening(long userId,long loanId,CorrectOpening input) {
+        if(input==null || input.requestId()==null || input.expectedLastEventId()==null ||
+                input.expectedLastEventId()<=0)throw bad("Review the latest loan history before correcting");
+        positive(input.expectedPrincipal());positive(input.newPrincipal());
+        lockUser(userId);
+        String fingerprint=RequestFingerprint.of("CORRECT_OPEN",loanId,input.expectedLastEventId(),input.expectedPrincipal().setScale(2),
+                input.newPrincipal().setScale(2));
+        var old=replay(userId,input.requestId(),fingerprint);
+        if(old!=null){if(old.loanId()!=loanId)throw conflict("Request ID belongs to another loan");return loanId;}
+        var loan=jdbc.sql("SELECT opening_account_id,direction,principal,outstanding FROM loans WHERE id=:id AND user_id=:user FOR UPDATE")
+                .param("id",loanId).param("user",userId)
+                .query((r,n)->new Object[]{r.getLong(1),r.getString(2),r.getBigDecimal(3),r.getBigDecimal(4)})
+                .optional().orElseThrow(()->missing("Loan"));
+        active(userId,loanId);
+        Long lastEvent=jdbc.sql("SELECT MAX(id) FROM loan_events WHERE loan_id=:loan AND user_id=:user")
+                .param("loan",loanId).param("user",userId).query(Long.class).single();
+        if(!input.expectedLastEventId().equals(lastEvent))throw conflict("Loan history changed; refresh before correcting");
+        BigDecimal principal=(BigDecimal)loan[2],newPrincipal=input.newPrincipal();
+        if(principal.compareTo(input.expectedPrincipal())!=0)throw conflict("Loan changed; refresh before correcting");
+        if(principal.compareTo(newPrincipal)==0)throw bad("Choose a different principal");
+        BigDecimal change=newPrincipal.subtract(principal),newOutstanding=((BigDecimal)loan[3]).add(change);
+        if(newOutstanding.signum()<0)throw conflict("Correction would make outstanding principal negative");
+        // Even a since-reversed repayment was once posted against the old principal. A correction
+        // cannot rewrite that historical review, so keep the new principal above its peak.
+        BigDecimal running=BigDecimal.ZERO,peak=BigDecimal.ZERO;
+        for(var row:jdbc.sql("SELECT kind,amount,reverses_event_id FROM loan_events WHERE loan_id=:loan AND user_id=:user ORDER BY id FOR UPDATE")
+                .param("loan",loanId).param("user",userId)
+                .query((r,n)->new Object[]{r.getString(1),r.getBigDecimal(2),r.getObject(3,Long.class)}).list()) {
+            if("REPAY".equals(row[0])){running=running.add((BigDecimal)row[1]);peak=peak.max(running);}
+            else if("REVERSAL".equals(row[0]) && row[2]!=null){
+                String targetKind=jdbc.sql("SELECT kind FROM loan_events WHERE id=:id AND loan_id=:loan")
+                        .param("id",row[2]).param("loan",loanId).query(String.class).single();
+                if("REPAY".equals(targetKind))running=running.subtract((BigDecimal)row[1]);
+            }
+        }
+        if(newPrincipal.compareTo(peak)<0)throw conflict("Correction is below a recorded repayment; retain the original history");
+        Account account=account(userId,(Long)loan[0]);
+        BigDecimal delta="LENT".equals(loan[1])?change.negate():change;
+        balance(account,delta);
+        jdbc.sql("UPDATE loans SET principal=:principal,outstanding=:outstanding WHERE id=:id AND user_id=:user")
+                .param("principal",newPrincipal).param("outstanding",newOutstanding)
+                .param("id",loanId).param("user",userId).update();
+        event(userId,loanId,account.id(),input.requestId(),fingerprint,"ADJUST",change.abs(),delta,
+                account.balance().add(delta));
         return loanId;
     }
     @Transactional(readOnly=true)

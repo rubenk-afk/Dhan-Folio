@@ -169,7 +169,7 @@ class SecurityIntegrationTests extends MySqlIntegrationTest {
         var exported=call("GET","/api/privacy/export",bearer(token),null);
         assertEquals(200,exported.statusCode());assertTrue(exported.headers().firstValue("Content-Disposition").orElse("").contains("attachment"));
         assertEquals("no-store",exported.headers().firstValue("Cache-Control").orElse(""));
-        var data=body(exported);assertEquals(14,data.get("version").asInt());
+        var data=body(exported);assertEquals(15,data.get("version").asInt());
         assertEquals(owner.getEmail(),data.get("profile").get("email").asText());
         assertEquals(1,data.get("accounts").size());assertEquals(1,data.get("transactions").size());
         assertEquals(1,data.get("refunds").size());assertEquals(1,data.get("budgets").size());
@@ -1010,7 +1010,7 @@ class SecurityIntegrationTests extends MySqlIntegrationTest {
         assertEquals(200,call("POST","/api/security/reauth",bearer(token),
                 "{\"password\":\"Test-only-Password1!\"}").statusCode());
         JsonNode export=body(call("GET","/api/privacy/export",bearer(token),null));
-        assertEquals(14,export.get("version").asInt());
+        assertEquals(15,export.get("version").asInt());
         assertEquals("MATCHED",export.get("statementPostedRows").get(0).get("match_kind").asText());
         assertEquals(1,jdbc.sql("SELECT COUNT(*) FROM transactions WHERE user_id=:user")
                 .param("user",owner.getId()).query(Integer.class).single());
@@ -1060,7 +1060,7 @@ class SecurityIntegrationTests extends MySqlIntegrationTest {
         assertEquals(200,call("POST","/api/security/reauth",bearer(token),
                 "{\"password\":\"Test-only-Password1!\"}").statusCode());
         JsonNode exported=body(call("GET","/api/privacy/export",bearer(token),null));
-        assertEquals(14,exported.get("version").asInt());
+        assertEquals(15,exported.get("version").asInt());
         JsonNode exportedLink=exported.get("statementPostedRows").get(0);
         assertEquals("UNLINKED",exportedLink.get("match_kind").asText());
         assertEquals("Bank row was linked to the wrong entry",exportedLink.get("unlink_note").asText());

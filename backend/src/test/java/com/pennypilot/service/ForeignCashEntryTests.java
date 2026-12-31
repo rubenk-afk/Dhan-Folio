@@ -38,6 +38,7 @@ class ForeignCashEntryTests extends MySqlIntegrationTest {
     @Autowired PrivacyExportService exports;
     @Autowired EncryptedBackupService backups;
     @Autowired BackupRestoreService restore;
+    @Autowired LoanGoalService loans;
     @Autowired JdbcClient jdbc;
     final JsonMapper json=JsonMapper.builder().build();
     final ZoneId zone=ZoneId.of("Asia/Kolkata");
@@ -61,6 +62,33 @@ class ForeignCashEntryTests extends MySqlIntegrationTest {
     }
     void status(int expected,Runnable action){assertEquals(expected,assertThrows(ResponseStatusException.class,action::run).getStatusCode().value());}
     void balance(Account account,String expected){assertEquals(0,new BigDecimal(expected).compareTo(accounts.findById(account.getId()).orElseThrow().getBalance()));}
+
+    @Test void adjustedLoanOpeningExportsAValidatedVersionFifteenHistory(){
+        User owner=user();Account inr=account(owner,"INR","1000.00");
+        long id=loans.open(owner.getId(),new LoanGoalService.OpenLoan(UUID.randomUUID(),inr.getId(),
+                "LENT","Fictional lender",new BigDecimal("100.00")));
+        loans.repay(owner.getId(),id,new LoanGoalService.RepayLoan(UUID.randomUUID(),inr.getId(),new BigDecimal("30.00")));
+        loans.correctOpening(owner.getId(),id,new LoanGoalService.CorrectOpening(UUID.randomUUID(),
+                loans.events(owner.getId(),id).getLast().id(),new BigDecimal("100.00"),new BigDecimal("120.00")));
+        var snapshot=exports.export(owner.getId());assertEquals(15,snapshot.get("version"));
+        BackupRestoreService.validateRestorable(json.readTree(json.writeValueAsString(snapshot)));
+        String phrase="fictional corrected loan backup";var envelope=backups.create(owner.getId(),phrase);
+        @SuppressWarnings("unchecked") var rows=(List<Map<String,Object>>)snapshot.get("loanEvents");
+        rows.getLast().put("account_delta","20.00");
+        assertThrows(ResponseStatusException.class,()->BackupRestoreService.validateRestorable(
+                json.readTree(json.writeValueAsString(snapshot))));
+        jdbc.sql("DELETE FROM loan_events WHERE user_id=:owner").param("owner",owner.getId()).update();
+        jdbc.sql("DELETE FROM loans WHERE user_id=:owner").param("owner",owner.getId()).update();
+        jdbc.sql("DELETE FROM accounts WHERE user_id=:owner").param("owner",owner.getId()).update();
+        UUID session=UUID.randomUUID();var preview=restore.preview(owner.getId(),session,phrase,envelope);
+        assertTrue(preview.restoreAvailable(),preview.message());
+        assertEquals("RESTORED",restore.restore(owner.getId(),session,phrase,envelope,
+                preview.restoreToken(),"RESTORE MY EMPTY LEDGER").status());
+        assertEquals(0,new BigDecimal("120.00").compareTo(loans.loans(owner.getId()).getFirst().principal()));
+        assertEquals(0,new BigDecimal("90.00").compareTo(loans.loans(owner.getId()).getFirst().outstanding()));
+        assertEquals(0,new BigDecimal("910.00").compareTo(accounts.findAll().stream()
+                .filter(a->a.getUser().getId().equals(owner.getId())).findFirst().orElseThrow().getBalance()));
+    }
 
     @Test void reviewedForeignCorrectionMovesNativeCashOnceAndRecalculatesReports(){
         User owner=user(),other=user();Account first=account(owner,"USD","10.00"),second=account(owner,"USD","4.00");
@@ -178,7 +206,7 @@ class ForeignCashEntryTests extends MySqlIntegrationTest {
         assertEquals("2.00",trashed.exactNativeAmount());
         var restore=new TransactionMutationRequest(trashed.revision(),UUID.randomUUID());
         transactions.restore(owner.getId(),id,restore);transactions.restore(owner.getId(),id,restore);balance(usd,"8.00");
-        var snapshot=exports.export(owner.getId());assertEquals(14,snapshot.get("version"));
+        var snapshot=exports.export(owner.getId());assertEquals(15,snapshot.get("version"));
         BackupRestoreService.validateRestorable(json.readTree(json.writeValueAsString(snapshot)));
         @SuppressWarnings("unchecked") var rows=(List<Map<String,Object>>)snapshot.get("transactions");
         rows.getFirst().put("native_amount","3.00");

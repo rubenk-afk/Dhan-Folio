@@ -36,6 +36,11 @@ public class LoanGoalController {
             @RequestBody LoanGoalService.ReverseLoanEvent request,Authentication auth) {
         return java.util.Map.of("id",service.cancelOpening(user(auth),id,request));
     }
+    @PostMapping("/loans/{id}/correct-opening")
+    public java.util.Map<String,Long> correctOpening(@PathVariable long id,
+            @RequestBody LoanGoalService.CorrectOpening request,Authentication auth) {
+        return java.util.Map.of("id",service.correctOpening(user(auth),id,request));
+    }
     @GetMapping("/loans/{id}/events")
     public List<LoanGoalService.LoanEvent> events(@PathVariable long id,Authentication auth) {
         return service.events(user(auth),id);

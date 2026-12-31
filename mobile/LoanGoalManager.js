@@ -5,6 +5,7 @@ import {request} from './api';
 import {decimal} from './money';
 import {randomUUID} from 'expo-crypto';
 import {reversibleLoanEvents,cancellableOpening} from './loanReversals';
+import {reviewOpeningCorrection} from './loanOpeningCorrection';
 
 export default function LoanGoalManager({token,currency,hidden,run,busy,close}){
   const {s}=useTheme();
@@ -12,15 +13,16 @@ export default function LoanGoalManager({token,currency,hidden,run,busy,close}){
   const [draft,setDraft]=useState(null),[confirm,setConfirm]=useState(false),[events,setEvents]=useState(null);
   const [reversal,setReversal]=useState(null);
   const [openingCancel,setOpeningCancel]=useState(null);
+  const [openingCorrection,setOpeningCorrection]=useState(null);
   const money=v=>hidden?'••••':currency+' '+v;
   async function load(){
     const [a,l,g]=await Promise.all([request('accounts',token),request('loans',token),request('goals',token)]);
-    setAccounts(a.filter(x=>x.type!=='CREDIT_CARD'&&x.currency===currency));setLoans(l);setGoals(g);setDraft(null);setConfirm(false);setEvents(null);setReversal(null);setOpeningCancel(null);
+    setAccounts(a.filter(x=>x.type!=='CREDIT_CARD'&&x.currency===currency));setLoans(l);setGoals(g);setDraft(null);setConfirm(false);setEvents(null);setReversal(null);setOpeningCancel(null);setOpeningCorrection(null);
   }
   useEffect(()=>{run(load);},[]);
   const action=(label,go,disabled=false)=><Button label={label} style={s.link} disabled={busy||disabled} onPress={go}><Text style={s.linkText}>{label}</Text></Button>;
   function open(kind,item=null){
-    setConfirm(false);setEvents(null);setReversal(null);setOpeningCancel(null);
+    setConfirm(false);setEvents(null);setReversal(null);setOpeningCancel(null);setOpeningCorrection(null);
     setDraft({kind,id:item?.id,requestId:randomUUID(),accountId:item?.accountId||item?.openingAccountId||accounts[0]?.id,
       direction:'LENT',party:'',name:item?.name||'',amount:kind==='goal'?item?.exactTarget||'':'',loan:item});
   }
@@ -72,7 +74,7 @@ export default function LoanGoalManager({token,currency,hidden,run,busy,close}){
       {loans?.length===0&&<Text style={s.muted}>No loan records yet.</Text>}
       {loans?.map(l=><View key={l.id} style={s.item}><Text style={s.title}>{l.party} · {l.direction==='LENT'?'Lent':'Borrowed'}{l.cancelled?' · Cancelled opening':''}</Text>
         <Text style={s.muted}>Principal {money(l.exactPrincipal)} · Outstanding {money(l.exactOutstanding)}</Text>
-        {action('View entries',()=>run(async()=>{setOpeningCancel(null);setEvents({id:l.id,loan:l,rows:await request('loans/'+l.id+'/events',token)});} ))}
+        {action('View entries',()=>run(async()=>{setOpeningCancel(null);setOpeningCorrection(null);setEvents({id:l.id,loan:l,rows:await request('loans/'+l.id+'/events',token)});} ))}
         {!l.cancelled&&l.exactOutstanding!=='0.00'&&action('Record principal repayment',()=>open('repay',l))}
         {!l.cancelled&&action(l.direction==='LENT'?'Record interest received':'Record interest paid',()=>open('interest',l))}</View>)}
       {events&&<View style={s.item}><Text style={s.title}>Loan #{events.id} entries</Text>
@@ -93,6 +95,23 @@ export default function LoanGoalManager({token,currency,hidden,run,busy,close}){
             run(async()=>{await request('loans/'+events.id+'/cancel-opening',token,
               {requestId:openingCancel.requestId},'POST');await load();}):setOpeningCancel({...openingCancel,confirmed:true}),hidden)}
           {action('Keep loan',()=>setOpeningCancel(null))}
+        </View>}
+        {!events.loan.cancelled && !openingCorrection && !hidden &&
+          action('Review opening amount correction',()=>setOpeningCorrection({value:events.loan.exactPrincipal,
+            requestId:randomUUID(),quote:null}))}
+        {openingCorrection&&<View style={s.item}>
+          <Text style={s.title}>Correct opening principal · {events.loan.party}</Text>
+          <Text style={s.muted}>The original opening and all repayments and interest remain in history. A correction posts one difference to the opening account now; the server also checks past repayments. No bank payment is made.</Text>
+          {field('Corrected principal · '+currency,openingCorrection.value,
+            value=>setOpeningCorrection({...openingCorrection,value,quote:null,requestId:randomUUID()}),20)}
+          {openingCorrection.quote&&<Text style={s.muted}>Principal {money(openingCorrection.quote.expectedPrincipal)} → {money(openingCorrection.quote.newPrincipal)}. Outstanding {money(openingCorrection.quote.oldOutstanding)} → {money(openingCorrection.quote.correctedOutstanding)}. {accounts.find(a=>a.id===events.loan.openingAccountId)?.name||'Opening account'} changes {currency} {openingCorrection.quote.accountDelta} now.</Text>}
+          {action(openingCorrection.quote?'Confirm opening correction':'Review principal and cash movement',()=>
+            openingCorrection.quote?run(async()=>{await request('loans/'+events.id+'/correct-opening',token,
+              {requestId:openingCorrection.requestId,expectedPrincipal:openingCorrection.quote.expectedPrincipal,
+                expectedLastEventId:events.rows.at(-1)?.id,newPrincipal:openingCorrection.quote.newPrincipal},'POST');await load();}):
+              run(()=>setOpeningCorrection({...openingCorrection,quote:reviewOpeningCorrection(events.loan,
+                openingCorrection.value,accounts.find(a=>a.id===events.loan.openingAccountId))})),hidden)}
+          {action('Keep current principal',()=>setOpeningCorrection(null))}
         </View>}
         {reversal&&<View style={s.item}>
           <Text style={s.title}>Reverse {reversal.event.kind.toLowerCase()} entry #{reversal.event.id}</Text>

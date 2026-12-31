@@ -39,11 +39,48 @@ class LoanGoalTests extends MySqlIntegrationTest {
     }
     long account(User user,String balance) {
         Account a=new Account();a.setUser(user);a.setName("Demo account");a.setType(AccountType.BANK);
-        a.setBalance(new BigDecimal(balance));em.persist(a);return a.getId();
+        a.setBalance(new BigDecimal(balance));a.setOpeningBalance(new BigDecimal(balance));
+        a.setCreatedAt(java.time.Instant.now());em.persist(a);return a.getId();
     }
     void amount(String expected,BigDecimal actual){assertEquals(0,new BigDecimal(expected).compareTo(actual));}
     BigDecimal balance(long id){return accounts.findById(id).orElseThrow().getBalance();}
     void status(int expected,Runnable action){var error=assertThrows(ResponseStatusException.class,action::run);assertEquals(expected,error.getStatusCode().value());}
+    @Test void openingCorrectionWithLaterEventsKeepsHistoryAndMovesOnlyDifference(){
+        long id=service.open(user,new LoanGoalService.OpenLoan(UUID.randomUUID(),bank,"LENT","Fictional friend",new BigDecimal("100")));
+        service.repay(user,id,new LoanGoalService.RepayLoan(UUID.randomUUID(),savings,new BigDecimal("30")));
+        service.interest(user,id,new LoanGoalService.RepayLoan(UUID.randomUUID(),bank,new BigDecimal("5")));
+        long reviewedEvent=service.events(user,id).getLast().id();
+        var correction=new LoanGoalService.CorrectOpening(UUID.randomUUID(),reviewedEvent,new BigDecimal("100"),new BigDecimal("120"));
+        status(404,()->service.correctOpening(other,id,correction));
+        service.correctOpening(user,id,correction);service.correctOpening(user,id,correction);
+        amount("885",balance(bank));amount("130",balance(savings));
+        var loan=service.loans(user).getFirst();amount("120",loan.principal());amount("90",loan.outstanding());
+        assertEquals("ADJUST",service.events(user,id).getLast().kind());
+        status(409,()->service.correctOpening(user,id,new LoanGoalService.CorrectOpening(UUID.randomUUID(),
+                reviewedEvent,new BigDecimal("100"),new BigDecimal("130"))));
+        status(409,()->service.correctOpening(user,id,new LoanGoalService.CorrectOpening(UUID.randomUUID(),
+                service.events(user,id).getLast().id(),new BigDecimal("120"),new BigDecimal("20"))));
+        assertEquals(4,service.events(user,id).size());amount("885",balance(bank));
+    }
+    @Test void borrowedOpeningCorrectionChecksCashAndPeakRepayments(){
+        long id=service.open(user,new LoanGoalService.OpenLoan(UUID.randomUUID(),savings,"BORROWED","Fictional lender",new BigDecimal("100")));
+        service.repay(user,id,new LoanGoalService.RepayLoan(UUID.randomUUID(),savings,new BigDecimal("80")));
+        long reviewedEvent=service.events(user,id).getLast().id();
+        status(409,()->service.correctOpening(user,id,new LoanGoalService.CorrectOpening(UUID.randomUUID(),
+                reviewedEvent,new BigDecimal("100"),new BigDecimal("70"))));
+        service.correctOpening(user,id,new LoanGoalService.CorrectOpening(UUID.randomUUID(),
+                reviewedEvent,new BigDecimal("100"),new BigDecimal("90")));
+        amount("110",balance(savings));amount("10",service.loans(user).getFirst().outstanding());
+    }
+    @Test void laterInterestInvalidatesAnOlderOpeningReviewEvenWhenPrincipalIsUnchanged(){
+        long id=service.open(user,new LoanGoalService.OpenLoan(UUID.randomUUID(),bank,"LENT","Fictional friend",new BigDecimal("100")));
+        long reviewedEvent=service.events(user,id).getLast().id();
+        service.interest(user,id,new LoanGoalService.RepayLoan(UUID.randomUUID(),savings,new BigDecimal("1")));
+        status(409,()->service.correctOpening(user,id,new LoanGoalService.CorrectOpening(UUID.randomUUID(),
+                reviewedEvent,new BigDecimal("100"),new BigDecimal("120"))));
+        amount("900",balance(bank));amount("101",balance(savings));
+        amount("100",service.loans(user).getFirst().principal());
+    }
     @Test void lendingAndRepaymentAreAtomicIdempotentAndNotIncomeOrSpending() {
         UUID key=UUID.randomUUID();var open=new LoanGoalService.OpenLoan(key,bank,"LENT","Friend",new BigDecimal("300"));
         long id=service.open(user,open);assertEquals(id,service.open(user,open));amount("700",balance(bank));
