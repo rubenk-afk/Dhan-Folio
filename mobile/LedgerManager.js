@@ -6,6 +6,7 @@ import {request} from './api';
 import {randomUUID} from 'expo-crypto';
 import {remaining,reviewedAmount,refunded,foreignQuote} from './refundReview';
 import {decimal} from './money';
+import {reviewForeignCorrection} from './foreignCorrection';
 
 function Action({label,go,disabled}) {
   const {s,ink,muted,cream,green,serif,row,spread,palette,onCard,mode:appearanceMode}=useTheme();
@@ -32,6 +33,7 @@ export default function LedgerManager({initial,token,currency,hidden,run,busy,cl
   const [search,setSearch]=useState('');
   const [archiveConfirm,setArchiveConfirm]=useState(false);
   const [refundReview,setRefundReview]=useState(null);
+  const [foreignReview,setForeignReview]=useState(null);
   const [categoryReview,setCategoryReview]=useState(undefined);
   const [detailsReviewed,setDetailsReviewed]=useState(false);
   async function load(showArchived=archived,showTrash=trashView) {
@@ -55,7 +57,7 @@ export default function LedgerManager({initial,token,currency,hidden,run,busy,cl
       try {setAccountRows(offlineFallback?offlineCache.dashboard.accounts:await request('accounts',token));}
       catch(e) {if(e.status!==0 || !offlineCache) throw e;setAccountRows(offlineCache.dashboard.accounts);}
     }
-    setItems(rows);setArchived(showArchived);setTrashView(showTrash);setDraft(null);setArchiveConfirm(false);setTrashConfirm(false);setRefundReview(null);setCategoryReview(undefined);setDetailsReviewed(false);
+    setItems(rows);setArchived(showArchived);setTrashView(showTrash);setDraft(null);setArchiveConfirm(false);setTrashConfirm(false);setRefundReview(null);setForeignReview(null);setCategoryReview(undefined);setDetailsReviewed(false);
   }
   useEffect(()=>{run(()=>load(false));},[]);
   function edit(key,value){setDraft({...draft,[key]:value});setDetailsReviewed(false);}
@@ -126,6 +128,25 @@ export default function LedgerManager({initial,token,currency,hidden,run,busy,cl
     if(refreshOffline) await refreshOffline();
     await load(false,false);
   }
+  function beginForeignReview(){
+    setForeignReview({nativeAmount:draft.exactNativeAmount||String(draft.nativeAmount),
+      amount:draft.exactAmount,ledgerPerNative:draft.exactLedgerPerNative||String(draft.ledgerPerNative),
+      conversionDate:draft.conversionDate,accountId:draft.type==='EXPENSE'?draft.sourceAccountId:draft.destinationAccountId,
+      requestId:randomUUID(),quote:null});
+  }
+  function editForeign(key,value){setForeignReview({...foreignReview,[key]:value,quote:null,requestId:randomUUID()});}
+  async function confirmForeignReview(){
+    if(!foreignReview.quote)throw Error('Review the native amount, account and manual conversion first.');
+    try{await request('transactions/'+draft.id+'/foreign-financial',token,
+      {...foreignReview.quote,expectedRevision:draft.revision,clientOperationId:foreignReview.requestId},'PATCH');}
+    catch(error){
+      if(error.status===0 || error.status>=500)
+        throw Error('Foreign correction is unconfirmed. Reconnect and refresh transaction and account history before trying again.');
+      throw error;
+    }
+    if(refreshOffline)await refreshOffline();
+    await load(false,false);
+  }
   const rows=(items || []).filter(r=>(accounts?r.name:[r.description,r.type,r.merchant,r.note].join(' ')).toLowerCase().includes(search.toLowerCase()));
   const financialChanged=!!draft&&!accounts&&((draft.amountEdit!==undefined&&draft.amountEdit!==draft.exactAmount)||
     draft.sourceAccountId!==draft.originalSourceId||draft.destinationAccountId!==draft.originalDestinationId);
@@ -133,7 +154,30 @@ export default function LedgerManager({initial,token,currency,hidden,run,busy,cl
     <Action label={backLabel} disabled={busy} go={close}/>
     <Text style={s.heading}>{accounts?'Manage accounts':'Transaction history'}</Text>
     {!!notice && <Text accessibilityRole="alert" style={s.muted}>{notice}</Text>}
-    {draft && refundReview ? <>
+    {draft && foreignReview ? <>
+      <Text style={s.title}>Review foreign correction · {draft.description}</Text>
+      <Text style={s.muted}>Original native {money(draft.exactNativeAmount||draft.nativeAmount,draft.nativeCurrency)} · reporting {money(draft.exactAmount)} · manual rate {String(draft.ledgerPerNative)} dated {draft.conversionDate}.</Text>
+      <Field label={'Correct native amount · '+draft.nativeCurrency} value={foreignReview.nativeAmount} max={20}
+        change={value=>editForeign('nativeAmount',value)}/>
+      <Field label={'Correct reporting amount · '+currency} value={foreignReview.amount} max={20}
+        change={value=>editForeign('amount',value)}/>
+      <Field label={currency+' per 1 '+draft.nativeCurrency+' · explicit manual rate'} value={foreignReview.ledgerPerNative} max={28}
+        change={value=>editForeign('ledgerPerNative',value)}/>
+      <Field label="Manual rate date · YYYY-MM-DD" value={foreignReview.conversionDate} max={10}
+        change={value=>editForeign('conversionDate',value)}/>
+      <Text style={s.field}>Account · original native currency</Text>
+      {accountRows.filter(a=>a.currency===draft.nativeCurrency && !a.archived && a.type!=='CREDIT_CARD').map(a=><Action
+        key={a.id} label={(foreignReview.accountId===a.id?'✓ ':'')+a.name+' · '+a.currency+' '+a.balance}
+        disabled={busy} go={()=>editForeign('accountId',a.id)}/>)}
+      {foreignReview.quote ? <>
+        <Text style={s.warning}>Confirm: reverse the old {draft.nativeCurrency} {draft.exactNativeAmount||draft.nativeAmount} movement in {accountRows.find(a=>a.id===(draft.type==='EXPENSE'?draft.sourceAccountId:draft.destinationAccountId))?.name||'the original account'}, then apply {draft.nativeCurrency} {foreignReview.quote.nativeAmount} in {accountRows.find(a=>a.id===foreignReview.quote.accountId)?.name||'the selected account'}. Reporting amount changes {currency} {draft.exactAmount} → {currency} {foreignReview.quote.amount}. Rate {foreignReview.quote.ledgerPerNative} dated {foreignReview.quote.conversionDate}. Category budgets and reports may recalculate; the transaction date stays unchanged.</Text>
+        <Action label="Confirm foreign correction" disabled={busy} go={()=>run(confirmForeignReview)}/>
+      </> : <Action label="Review foreign amounts and accounts" disabled={busy} go={()=>run(()=>{
+        const quote=reviewForeignCorrection(draft,accountRows,currency,foreignReview);
+        setForeignReview({...foreignReview,quote});
+      })}/>}
+      <Action label="Cancel foreign correction" disabled={busy} go={()=>setForeignReview(null)}/>
+    </> : draft && refundReview ? <>
       <Text style={s.title}>Review refund · {draft.description}</Text>
       <Text style={s.muted}>Original expense {money(draft.exactAmount)} · already refunded {money(refunded(refundReview.refunds))} · remaining {money(remaining(draft.exactAmount,refundReview.refunds))}</Text>
       {!!draft.nativeAmount&&<Text style={s.muted}>Native purchase {money(draft.exactNativeAmount||draft.nativeAmount,draft.nativeCurrency)} · native remaining {money(remaining(draft.exactNativeAmount||draft.nativeAmount,refundReview.refunds.map(r=>({exactAmount:r.exactNativeAmount}))),draft.nativeCurrency)} · original manual rate {draft.ledgerPerNative} dated {draft.conversionDate}.</Text>}
@@ -163,7 +207,7 @@ export default function LedgerManager({initial,token,currency,hidden,run,busy,cl
       <Action label="Back to list" disabled={busy} go={()=>setDraft(null)}/>
     </> : draft ? <>
       <Text style={s.muted}>{draft.type} · {money(accounts?draft.exactBalance:draft.exactAmount,accounts?draft.currency:currency)}</Text>
-      {!!draft.nativeAmount&&<Text style={s.muted}>Native amount · {money(draft.exactNativeAmount||draft.nativeAmount,draft.nativeCurrency)} · manual rate {draft.ledgerPerNative} dated {draft.conversionDate}. Financial edits require trash and a new online entry.</Text>}
+      {!!draft.nativeAmount&&<Text style={s.muted}>Native amount · {money(draft.exactNativeAmount||draft.nativeAmount,draft.nativeCurrency)} · manual rate {draft.ledgerPerNative} dated {draft.conversionDate}. Eligible unlinked manual entries can use a reviewed online financial correction.</Text>}
       {accounts && archived ? <Action label="Restore account" disabled={busy} go={()=>run(async()=>{
         await request('accounts/'+draft.id+'/restore',token,{});await load(false);
       })}/> : <>
@@ -201,6 +245,8 @@ export default function LedgerManager({initial,token,currency,hidden,run,busy,cl
           go={()=>accounts||financialChanged||detailsReviewed?run(save):setDetailsReviewed(true)}/>
         {!accounts && draft.type==='EXPENSE' && draft.paymentSource==='MANUAL' &&
           <Action label="Review a received refund" disabled={busy} go={()=>run(openRefundReview)}/>}
+        {!accounts && !!draft.nativeAmount && draft.paymentSource==='MANUAL' &&
+          <Action label="Review foreign amount, account or rate correction" disabled={busy} go={beginForeignReview}/>}
         {!accounts&&<Action label={trashConfirm?'Confirm move to trash':'Move to trash'} disabled={busy} go={()=>{
           if(!trashConfirm){setTrashConfirm(true);return;}
           const key=draft.deleteKey||randomUUID();setDraft({...draft,deleteKey:key});

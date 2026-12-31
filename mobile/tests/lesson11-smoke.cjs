@@ -172,6 +172,23 @@ async function main() {
 
   const usd = (await request('accounts', 'POST',
     {name: 'Fictional USD', type: 'BANK', currency: 'USD', initialBalance: '10.00'}, 201)).id;
+  const usdSecond = (await request('accounts', 'POST',
+    {name: 'Fictional USD second', type: 'BANK', currency: 'USD', initialBalance: '5.00'}, 201)).id;
+  const corrected = (await request('transactions', 'POST', {
+    type: 'EXPENSE', amount: '160.50', nativeAmount: '2.00', ledgerPerNative: '80.25',
+    conversionDate: date, occurredAt: new Date().toISOString(), paymentSource: 'MANUAL',
+    description: 'Fictional corrected foreign entry', sourceAccountId: usd, clientRequestId: randomUUID(),
+  }, 201)).id;
+  const foreignCorrection = {expectedRevision:(await request('transactions/'+corrected)).revision,
+    accountId:usdSecond,nativeAmount:'3.00',amount:'240.75',ledgerPerNative:'80.25',
+    conversionDate:date,clientOperationId:randomUUID()};
+  await request('transactions/'+corrected+'/foreign-financial','PATCH',foreignCorrection,204);
+  await request('transactions/'+corrected+'/foreign-financial','PATCH',foreignCorrection,204);
+  await request('transactions/'+corrected+'/foreign-financial','PATCH',
+    {...foreignCorrection,clientOperationId:randomUUID()},409);
+  assert.equal((await request('transactions/'+corrected)).exactAmount,'240.75');
+  assert.equal((await request('accounts')).find(account=>account.id===usd).exactBalance,'10.00');
+  assert.equal((await request('accounts')).find(account=>account.id===usdSecond).exactBalance,'2.00');
   const foreignExpense = (await request('transactions', 'POST', {
     type: 'EXPENSE', amount: '1.00', nativeAmount: '3.00', ledgerPerNative: '0.333333333333',
     conversionDate: date, occurredAt: new Date().toISOString(), paymentSource: 'MANUAL',

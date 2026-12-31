@@ -626,6 +626,72 @@ public class TransactionService {
         if(key!=null) { txn.setLastEditKey(key);txn.setLastEditFingerprint(fingerprint); }
     }
 
+    @Transactional
+    public void updateForeignFinancial(Long userId,Long transactionId,
+            com.pennypilot.dto.UpdateForeignFinancialTransactionRequest request) {
+        if(request==null || request.expectedRevision()==null || request.expectedRevision()<0 ||
+                request.accountId()==null || request.accountId()<=0 || request.clientOperationId()==null)
+            throw new ResponseStatusException(HttpStatus.BAD_REQUEST,"Review a foreign entry with a revision and request ID");
+        User user=entityManager.find(User.class,userId,LockModeType.PESSIMISTIC_WRITE);
+        if(user==null)throw new ResponseStatusException(HttpStatus.UNAUTHORIZED,"User not found");
+        Transaction txn=entityManager.find(Transaction.class,transactionId,LockModeType.PESSIMISTIC_WRITE);
+        if(txn==null || !txn.getUser().getId().equals(userId))
+            throw new ResponseStatusException(HttpStatus.NOT_FOUND,"Transaction not found");
+        String key=request.clientOperationId().toString();
+        String fingerprint=com.pennypilot.util.RequestFingerprint.of("FOREIGN",request.expectedRevision(),
+                request.accountId(),request.nativeAmount(),request.amount(),request.ledgerPerNative(),request.conversionDate());
+        if(key.equals(txn.getLastEditKey())){
+            if(fingerprint.equals(txn.getLastEditFingerprint()) && txn.getRevision()==request.expectedRevision()+1)return;
+            throw new ResponseStatusException(HttpStatus.CONFLICT,"Foreign correction replay differs or entry changed");
+        }
+        if(txn.getRevision()!=request.expectedRevision())
+            throw new ResponseStatusException(HttpStatus.CONFLICT,"Transaction changed; refresh before correcting");
+        if(txn.getDeletedAt()!=null || !"MANUAL".equals(txn.getPaymentSource()) ||
+                txn.getNativeAmount()==null || txn.getNativeCurrency()==null ||
+                (txn.getType()!=TransactionType.EXPENSE && txn.getType()!=TransactionType.INCOME) ||
+                hasFinancialLinks(transactionId))
+            throw new ResponseStatusException(HttpStatus.CONFLICT,"Only active unlinked manual foreign entries can be corrected");
+        Long oldAccountId=txn.getType()==TransactionType.EXPENSE?txn.getSourceAccount().getId():
+                txn.getDestinationAccount().getId();
+        java.util.Map<Long,Account> accounts=new java.util.HashMap<>();
+        for(Long id:java.util.stream.Stream.of(oldAccountId,request.accountId()).distinct().sorted().toList())
+            accounts.put(id,lockAccount(id,userId,true));
+        Account oldAccount=accounts.get(oldAccountId),newAccount=accounts.get(request.accountId());
+        if(!txn.getNativeCurrency().equals(oldAccount.getCurrency()) ||
+                !txn.getNativeCurrency().equals(newAccount.getCurrency()) ||
+                txn.getNativeCurrency().equals(user.getLedgerCurrency()))
+            throw new ResponseStatusException(HttpStatus.CONFLICT,"Choose a foreign account in the original native currency");
+        for(Long id:accounts.keySet()){
+            Number reconciliations=(Number)entityManager.createNativeQuery(
+                    "SELECT COUNT(*) FROM account_reconciliations WHERE account_id=:id")
+                    .setParameter("id",id).getSingleResult();
+            if(reconciliations.longValue()!=0)
+                throw new ResponseStatusException(HttpStatus.CONFLICT,"A reconciled account cannot use this financial correction");
+        }
+        if(request.amount()==null || request.amount().signum()<=0 || request.amount().scale()>2 ||
+                request.amount().precision()-request.amount().scale()>17)
+            throw new ResponseStatusException(HttpStatus.BAD_REQUEST,"Invalid reporting amount");
+        CreateTransactionRequest conversion=new CreateTransactionRequest();
+        conversion.setNativeAmount(request.nativeAmount());conversion.setLedgerPerNative(request.ledgerPerNative());
+        conversion.setConversionDate(request.conversionDate());conversion.setClientRequestId(request.clientOperationId());
+        BigDecimal nativeAmount=accountAmount(conversion,newAccount,user,"MANUAL",txn.getOccurredAt(),request.amount());
+        java.util.Map<Long,BigDecimal> changes=new java.util.HashMap<>();
+        BigDecimal direction=txn.getType()==TransactionType.EXPENSE?BigDecimal.ONE:BigDecimal.ONE.negate();
+        changes.merge(oldAccountId,txn.getNativeAmount().multiply(direction),BigDecimal::add);
+        changes.merge(request.accountId(),nativeAmount.multiply(direction.negate()),BigDecimal::add);
+        for(var change:changes.entrySet()){
+            Account account=accounts.get(change.getKey());
+            BigDecimal balance=checkedBalance(account.getBalance().add(change.getValue()));
+            if(balance.signum()<0)throw new ResponseStatusException(HttpStatus.CONFLICT,"Account balance would be negative");
+            account.setBalance(balance);
+        }
+        if(txn.getType()==TransactionType.EXPENSE)txn.setSourceAccount(newAccount);
+        else txn.setDestinationAccount(newAccount);
+        txn.setNativeAmount(nativeAmount);txn.setAmount(request.amount());
+        txn.setLedgerPerNative(request.ledgerPerNative());txn.setConversionDate(request.conversionDate());
+        txn.setLastEditKey(key);txn.setLastEditFingerprint(fingerprint);
+    }
+
     private boolean hasFinancialLinks(Long id) {
         for(String sql:List.of(
                 "SELECT COUNT(*) FROM refunds WHERE original_transaction_id = :id",

@@ -61,6 +61,7 @@ public class TransactionResponse {
     public BigDecimal getNativeAmount(){return nativeAmount;}
     public String getNativeCurrency(){return nativeCurrency;}
     public BigDecimal getLedgerPerNative(){return ledgerPerNative;}
+    public String getExactLedgerPerNative(){return ledgerPerNative==null?null:ledgerPerNative.toPlainString();}
     public java.time.LocalDate getConversionDate(){return conversionDate;}
 
     public long getRevision() { return revision; }

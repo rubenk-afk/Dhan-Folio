@@ -6,6 +6,7 @@ import com.pennypilot.dto.CreateBudgetRequest;
 import com.pennypilot.dto.CreateTransactionRequest;
 import com.pennypilot.dto.TransactionMutationRequest;
 import com.pennypilot.dto.UpdateFinancialTransactionRequest;
+import com.pennypilot.dto.UpdateForeignFinancialTransactionRequest;
 import com.pennypilot.entity.*;
 import com.pennypilot.repository.AccountRepository;
 import com.pennypilot.repository.CategoryRepository;
@@ -60,6 +61,65 @@ class ForeignCashEntryTests extends MySqlIntegrationTest {
     }
     void status(int expected,Runnable action){assertEquals(expected,assertThrows(ResponseStatusException.class,action::run).getStatusCode().value());}
     void balance(Account account,String expected){assertEquals(0,new BigDecimal(expected).compareTo(accounts.findById(account.getId()).orElseThrow().getBalance()));}
+
+    @Test void reviewedForeignCorrectionMovesNativeCashOnceAndRecalculatesReports(){
+        User owner=user(),other=user();Account first=account(owner,"USD","10.00"),second=account(owner,"USD","4.00");
+        long id=transactions.createTransaction(owner.getId(),entry(TransactionType.EXPENSE,first,"2.00","160.50","80.25"));
+        long revision=transactions.getTransactionById(owner.getId(),id).getRevision();
+        var edit=new UpdateForeignFinancialTransactionRequest(revision,second.getId(),new BigDecimal("3.00"),
+                new BigDecimal("240.75"),new BigDecimal("80.25"),LocalDate.now(zone),UUID.randomUUID());
+        status(404,()->transactions.updateForeignFinancial(other.getId(),id,edit));
+        transactions.updateForeignFinancial(owner.getId(),id,edit);
+        balance(first,"10.00");balance(second,"1.00");
+        transactions.updateForeignFinancial(owner.getId(),id,edit);
+        balance(first,"10.00");balance(second,"1.00");
+        status(409,()->transactions.updateForeignFinancial(owner.getId(),id,
+                new UpdateForeignFinancialTransactionRequest(revision,second.getId(),new BigDecimal("2.00"),
+                        new BigDecimal("160.50"),new BigDecimal("80.25"),LocalDate.now(zone),UUID.randomUUID())));
+        var shown=transactions.getTransactionById(owner.getId(),id);
+        assertEquals("3.00",shown.getExactNativeAmount());
+        assertEquals(0,new BigDecimal("240.75").compareTo(shown.getAmount()));
+        var today=LocalDate.now(zone);
+        assertEquals(0,new BigDecimal("240.75").compareTo(analytics.getMonthlySummary(owner.getId(),today.getYear(),today.getMonthValue()).getTotalExpenses()));
+        BackupRestoreService.validateRestorable(json.readTree(json.writeValueAsString(exports.export(owner.getId()))));
+    }
+
+    @Test void foreignCorrectionRejectsInvalidRateCurrencyAndRefund(){
+        User owner=user();Account usd=account(owner,"USD","10.00"),eur=account(owner,"EUR","10.00");
+        long id=transactions.createTransaction(owner.getId(),entry(TransactionType.EXPENSE,usd,"2.00","160.50","80.25"));
+        long rev=transactions.getTransactionById(owner.getId(),id).getRevision();
+        var key=UUID.randomUUID();
+        status(409,()->transactions.updateForeignFinancial(owner.getId(),id,
+                new UpdateForeignFinancialTransactionRequest(rev,eur.getId(),new BigDecimal("2.00"),
+                        new BigDecimal("160.50"),new BigDecimal("80.25"),LocalDate.now(zone),key)));
+        status(400,()->transactions.updateForeignFinancial(owner.getId(),id,
+                new UpdateForeignFinancialTransactionRequest(rev,usd.getId(),new BigDecimal("2.00"),
+                        new BigDecimal("160.51"),new BigDecimal("80.25"),LocalDate.now(zone),key)));
+        CreateRefundRequest refund=new CreateRefundRequest();refund.setAmount(new BigDecimal("80.25"));
+        refund.setNativeAmount(new BigDecimal("1.00"));refund.setClientRequestId(UUID.randomUUID());
+        refunds.createRefund(owner.getId(),id,refund);
+        status(409,()->transactions.updateForeignFinancial(owner.getId(),id,
+                new UpdateForeignFinancialTransactionRequest(rev,usd.getId(),new BigDecimal("2.00"),
+                        new BigDecimal("160.50"),new BigDecimal("80.25"),LocalDate.now(zone),key)));
+        balance(usd,"9.00");
+    }
+
+    @Test void incomeCorrectionRejectsReconciledTargetAndMovesCashOnlyAfterReview(){
+        User owner=user();Account first=account(owner,"USD","10.00"),second=account(owner,"USD","1.00");
+        long id=transactions.createTransaction(owner.getId(),entry(TransactionType.INCOME,first,"2.00","160.50","80.25"));
+        var edit=new UpdateForeignFinancialTransactionRequest(transactions.getTransactionById(owner.getId(),id).getRevision(),
+                second.getId(),new BigDecimal("3.00"),new BigDecimal("240.75"),
+                new BigDecimal("80.25"),LocalDate.now(zone),UUID.randomUUID());
+        jdbc.sql("INSERT INTO account_reconciliations(account_id,request_id,before_balance,after_balance,created_at) "+
+                "VALUES(:account,:key,1,1,UTC_TIMESTAMP(6))")
+                .param("account",second.getId()).param("key",UUID.randomUUID().toString()).update();
+        status(409,()->transactions.updateForeignFinancial(owner.getId(),id,edit));
+        balance(first,"12.00");balance(second,"1.00");
+        jdbc.sql("DELETE FROM account_reconciliations WHERE account_id=:account")
+                .param("account",second.getId()).update();
+        transactions.updateForeignFinancial(owner.getId(),id,edit);
+        balance(first,"10.00");balance(second,"4.00");
+    }
 
     @Test void postingUsesNativeCashAndFixedLedgerAmountWithReplayAndOwnerChecks(){
         User owner=user(),other=user();Account usd=account(owner,"USD","10.00");

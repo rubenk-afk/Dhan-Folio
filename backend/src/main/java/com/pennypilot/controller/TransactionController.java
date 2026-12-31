@@ -120,6 +120,14 @@ public class TransactionController {
         return ResponseEntity.noContent().build();
     }
 
+    @PatchMapping("/{id}/foreign-financial")
+    public ResponseEntity<Void> updateForeignFinancial(@PathVariable Long id,
+            @Valid @RequestBody com.pennypilot.dto.UpdateForeignFinancialTransactionRequest request,
+            Authentication authentication) {
+        transactionService.updateForeignFinancial((Long)authentication.getPrincipal(),id,request);
+        return ResponseEntity.noContent().build();
+    }
+
     @PatchMapping("/{id}/category")
     public ResponseEntity<Void> updateTransactionCategory(
             @PathVariable Long id,
