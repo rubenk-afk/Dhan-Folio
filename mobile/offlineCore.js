@@ -1,5 +1,24 @@
 // Network calls use the existing transaction API. Every queued payload is immutable.
 const validExpiry=value=>Number.isFinite(Date.parse(value)) && Date.parse(value)>Date.now();
+const {ledgerFromNative}=require('./foreignCorrection');
+function foreignSnapshot(payload,accounts,ledgerCurrency){
+  if(!payload.nativeAmount)return null;
+  const id=payload.type==='EXPENSE'?payload.sourceAccountId:payload.destinationAccountId;
+  const account=accounts.find(row=>String(row.id)===String(id));
+  if(!['EXPENSE','INCOME'].includes(payload.type) || !account || account.archived ||
+      account.type==='CREDIT_CARD' || !account.currency || account.currency===ledgerCurrency)
+    throw Error('Reconnect and choose an active foreign account before saving.');
+  const quote=ledgerFromNative(String(payload.nativeAmount),String(payload.ledgerPerNative||''));
+  if(quote.amount!==payload.amount)throw Error('Reporting amount must match native amount × explicit manual rate.');
+  const date=String(payload.conversionDate||'');
+  const occurred=new Date(payload.occurredAt);
+  const parts=new Intl.DateTimeFormat('en-CA',{timeZone:'Asia/Kolkata',year:'numeric',month:'2-digit',day:'2-digit'}).format(occurred);
+  const parsed=new Date(date+'T00:00:00Z');
+  if(!Number.isFinite(occurred.valueOf()) || !/^\d{4}-\d{2}-\d{2}$/.test(date) ||
+      !Number.isFinite(parsed.valueOf()) || parsed.toISOString().slice(0,10)!==date || date>parts)
+    throw Error('Choose a valid manual rate date no later than the transaction date.');
+  return {accountId:id,currency:account.currency};
+}
 class OfflineLedger {
   constructor(storage, api, exclusive = action => action()) {
     this.storage = storage;
@@ -63,7 +82,9 @@ class OfflineLedger {
         return state;
       }
       if (state.pending.length >= 100) throw Error('Sync your 100 pending entries before adding more.');
-      const next = {...state, pending:[...state.pending, {payload:JSON.parse(JSON.stringify(payload)), status:'queued'}]};
+      const foreign=foreignSnapshot(payload,state.dashboard.accounts,state.profile.currency);
+      const next = {...state, pending:[...state.pending, {payload:JSON.parse(JSON.stringify(payload)),
+        ...(foreign?{foreign}:{}),status:'queued'}]};
       await this.storage.write(this.key(owner), next);
       return next;
     });
@@ -111,7 +132,16 @@ class OfflineLedger {
       for (const entry of state.pending) {
         if (entry.status === 'blocked') break;
         try {
-          if(!entry.kind) await this.api.record(session,entry.payload);
+          if(!entry.kind){
+            if(entry.foreign){
+              const current=await this.api.request('accounts',session);
+              const account=current.find(row=>String(row.id)===String(entry.foreign.accountId));
+              if(!account || account.archived || account.currency!==entry.foreign.currency)
+                throw Object.assign(Error('Foreign account changed; review this queued entry online.'),{status:409});
+              foreignSnapshot(entry.payload,[account],identity.currency);
+            }
+            await this.api.record(session,entry.payload);
+          }
           else {
             const path='transactions/'+entry.id;
             await this.api.request(entry.kind==='edit'?path+'/financial':entry.kind==='restore'?path+'/restore':path,
@@ -152,7 +182,7 @@ class OfflineLedger {
       const state = await this.verifiedState(owner);
       const entry = state.pending.find(row => (row.payload.clientRequestId || row.payload.clientOperationId) === id);
       if (!entry || entry.status !== 'blocked') throw Error('Only a rejected entry can be retried or removed.');
-      if(!discard && entry.kind && [404,409,410].includes(entry.code))
+      if(!discard && (entry.kind || entry.foreign) && [404,409,410].includes(entry.code))
         throw Error('Review the latest server entry and make a new change. This saved operation cannot overwrite it.');
       const pending = discard ? state.pending.filter(row => row !== entry) :
         state.pending.map(row => row === entry ? {...row, status:'queued', error:undefined} : row);

@@ -13,7 +13,7 @@ This is a **local learning preview**, with the existing five tabs and Light, Dar
 
 1. Start Lesson 11 on the Mac and leave it running.
 2. Connect the OnePlus 11R by USB, enable USB debugging, and approve the phone's debugging prompt.
-3. Keep **Dhan-Folio-Android-Loan-Opening-Guarded-Preview.apk** beside the Dhan-Folio folder and open **Install Android Preview.command**. It checks the package ID and signing certificate before updating with `adb install -r`, then forwards phone port 8092 to the Mac. **Do not uninstall the old app**: the update uses the same application ID and signing key to preserve local app data.
+3. Keep **Dhan-Folio-Android-Offline-Foreign-Preview.apk** beside the Dhan-Folio folder and open **Install Android Preview.command**. It checks the package ID and signing certificate before updating with `adb install -r`, then forwards phone port 8092 to the Mac. **Do not uninstall the old app**: the update uses the same application ID and signing key to preserve local app data.
 4. Open Dhan Folio on the phone and sign in with a fictional account. Check Home, Activity, Pay, Insights and Profile; Light, Dark and System; a manual entry; native and reporting amounts in a reviewed foreign refund; a partial group repayment; [one cash entry allocated across repayments](25-group-cash-allocation.md); restart and session persistence. Follow [Lesson 26](26-loan-opening-correction.md) to review a fictional mistaken loan opening, [Lesson 27](27-csv-file-selection.md) to choose a fictional CSV file, and [Lesson 28](28-backup-file-restore.md) to check an encrypted backup file without restoring real data. Use a simulated/cancelled UPI handoff only. Check camera, SMS/notification permissions and reminders with test material.
 5. If Android reports a signature mismatch, stop rather than uninstalling. Keep the previous APK and any backup. The physical phone has not been available to this build session, so these checks remain to be done on-device.
 
@@ -34,3 +34,5 @@ For an unlinked fictional foreign income or expense, Activity → Transaction hi
 Linked transaction details can now be corrected online in Activity → Transaction history. Review the new description, merchant and note before confirming. The server requires a fresh revision and does not move cash or change the date of a linked entry. Older previews that omit a revision receive a validation error; use the latest preview.
 
 For a fictional loan with later repayment or interest, open **Insights → Loans and savings goals → View entries → Review opening amount correction**. Review the present-day account delta and outstanding amount before confirming. See [Lesson 36](36-loan-opening-adjustment.md).
+
+Unlinked manual foreign income and expense can now be queued offline with an explicit native amount, rate and rate date. Review the pending two-currency entry before syncing; see [Lesson 37](37-offline-foreign-entries.md). Sync pending entries before making an encrypted backup.

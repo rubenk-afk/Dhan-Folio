@@ -386,7 +386,7 @@ export default function Connected({practice}) {
         payload.ledgerPerNative=form.ledgerPerNative;payload.conversionDate=form.conversionDate;
         payload.occurredAt=form.occurredAt;
       }
-      if(offlineLesson && !foreign) {
+      if(offlineLesson) {
         payload.occurredAt=form.occurredAt;
         const state=await offline.enqueue(cache.owner,payload);
         displayCache(state);setForm(null);setSyncStatus('Saved on this device · waiting to sync');
@@ -397,8 +397,7 @@ export default function Connected({practice}) {
       catch (e) {
         if (e.status===0 || e.status>=500) {
           setForm({...form,uncertain:true});
-          throw new Error((foreign?'Foreign entries require an online connection. ':'')+
-            'Save unconfirmed. Retry this entry with the same request ID, or go back and refresh to check.');
+          throw new Error('Save unconfirmed. Retry this entry with the same request ID, or go back and refresh to check.');
         }
         throw e;
       }
@@ -507,7 +506,7 @@ export default function Connected({practice}) {
         <Text style={s.heading}>{isAccount?'Add account':actions[form.type][0]}</Text>
         <Text style={s.muted}>{isAccount?'Enter the balance you already have.':form.type==='TRANSFER'?
           'Record money moved between accounts. No payment is sent.':foreignEntry?
-          'This foreign entry saves online with a fixed manual conversion snapshot.':
+          'This foreign entry saves on this device with a fixed manual conversion snapshot, then syncs when connected.':
           (offlineLesson?'This entry saves on this device, then syncs when connected.':'This entry updates the selected account in MySQL.')}</Text>
         <Field label="Name" value={form.name} editable={editable} maxLength={100} placeholder={isAccount?'e.g. Savings':form.type==='INCOME'?'e.g. Freelance work':form.type==='TRANSFER'?'e.g. ATM':'e.g. Tea'}
           onChangeText={name=>update({name})}/>
@@ -515,7 +514,7 @@ export default function Connected({practice}) {
           (selectedEntryAccount?.currency||currency))} value={form.value} placeholder="0.00" editable={editable}
           keyboardType="decimal-pad" maxLength={20} onChangeText={value=>update({value})}/>
         {foreignEntry && <>
-          <Text style={s.muted}>Foreign entries save online with an exact manual conversion snapshot. Reports and category budgets use the ledger amount; the account changes by the native amount. Reviewed received refunds credit native cash and allocate the original reporting value. Active, unlinked manual foreign entries can be corrected online after review.</Text>
+          <Text style={s.muted}>Foreign entries save on this device with an exact manual conversion snapshot, then sync when connected. Reports and category budgets use the ledger amount; the account changes by the native amount. Refunds and financial corrections remain online review actions.</Text>
           <Field label={'Ledger amount · '+currency} value={form.ledgerValue} placeholder="0.00" editable={editable}
             keyboardType="decimal-pad" maxLength={20} onChangeText={ledgerValue=>update({ledgerValue})}/>
           <Field label={currency+' per 1 foreign unit'} value={form.ledgerPerNative} placeholder="0.00" editable={editable}
@@ -544,6 +543,9 @@ export default function Connected({practice}) {
           return <View key={entryKey} style={s.item}>
           <Text style={s.title}>{entry.kind?`${entry.kind==='edit'?'Edit':entry.kind==='trash'?'Trash':'Restore'} · ${original?.description||'Transaction #'+entry.id}`:
             entry.payload.description+' · '+(hidden?'••••':currency+' '+entry.payload.amount)}</Text>
+          {!!entry.foreign&&<Text style={s.muted}>{hidden?'Native amount hidden':entry.foreign.currency+' '+entry.payload.nativeAmount+
+            ' · reporting '+currency+' '+entry.payload.amount+' · manual rate '+entry.payload.ledgerPerNative+
+            ' dated '+entry.payload.conversionDate}</Text>}
           <Text style={s.muted}>{entry.kind?'Revision '+entry.payload.expectedRevision:entry.payload.type} · {entry.status==='blocked'?'Needs review · '+entry.error:'Waiting for server confirmation'}</Text>
           {entry.latest && <Text style={s.muted}>Server now shows revision {entry.latest.revision} · {entry.latest.description} · {hidden?'••••':currency+' '+entry.latest.amount}. Remove this queued change, refresh and make a new edit if still needed.</Text>}
           {entry.status==='blocked' && <>

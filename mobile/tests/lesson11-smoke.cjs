@@ -4,6 +4,7 @@ const assert = require('node:assert/strict');
 const {randomUUID} = require('node:crypto');
 const statement = require('../statementCsv');
 const {readPickedBackup}=require('../backupFile');
+const {OfflineLedger}=require('../offlineCore');
 
 const api = process.env.FOLIO_SMOKE_API || 'http://127.0.0.1:8092/api/';
 const inbox = process.env.FOLIO_SMOKE_INBOX || 'http://127.0.0.1:8025/api/v1/';
@@ -189,6 +190,23 @@ async function main() {
 
   const usd = (await request('accounts', 'POST',
     {name: 'Fictional USD', type: 'BANK', currency: 'USD', initialBalance: '10.00'}, 201)).id;
+  const stored=new Map();
+  const offlineStorage={read:async key=>structuredClone(stored.get(key)||null),
+    write:async(key,value)=>stored.set(key,structuredClone(value)),erase:async key=>stored.delete(key)};
+  const offlineApi={request:async path=>request(path),dashboard:async()=>request('dashboard'),
+    record:async(_session,body)=>request('transactions','POST',body,201)};
+  const offlineLedger=new OfflineLedger(offlineStorage,offlineApi,action=>action());
+  const currentSession=(await request('profile/sessions'))[0];
+  const ownerId=(await request('profile')).id;
+  await offlineLedger.connect({sessionId:currentSession.id});
+  const offlineForeign=(type,key)=>({type,description:'Fictional queued foreign '+type,
+    amount:'80.25',nativeAmount:'1.00',ledgerPerNative:'80.25',conversionDate:date,
+    occurredAt:new Date().toISOString(),paymentSource:'MANUAL',clientRequestId:key,
+    ...(type==='EXPENSE'?{sourceAccountId:usd}:{destinationAccountId:usd})});
+  await offlineLedger.enqueue(ownerId,offlineForeign('EXPENSE',randomUUID()));
+  await offlineLedger.enqueue(ownerId,offlineForeign('INCOME',randomUUID()));
+  assert.equal((await offlineLedger.sync(ownerId,{sessionId:currentSession.id})).pending.length,0);
+  assert.equal((await request('accounts')).find(account=>account.id===usd).exactBalance,'10.00');
   const usdSecond = (await request('accounts', 'POST',
     {name: 'Fictional USD second', type: 'BANK', currency: 'USD', initialBalance: '5.00'}, 201)).id;
   const corrected = (await request('transactions', 'POST', {
@@ -311,7 +329,7 @@ async function main() {
   assert.equal(backupPreview.restoreAvailable,false,'Nonempty fictional account must not be overwritten');
   await request('auth/logout', 'POST', {}, 204);
   await request('accounts', 'GET', undefined, 401);
-  console.log('Lesson 11 local fixture passed: email, onboarding, recurring correction and successor, loan reversal, opening cancellation and later-activity adjustment, statement review, foreign correction and refund, group allocation, UPI cash match and encrypted backup preview.');
+  console.log('Lesson 11 local fixture passed: email, onboarding, recurring and loan corrections, statement review, queued foreign expense and income, foreign correction and refund, group allocation, UPI cash match and encrypted backup preview.');
 }
 
 main().catch(error => { console.error(error.message); process.exitCode = 1; });
