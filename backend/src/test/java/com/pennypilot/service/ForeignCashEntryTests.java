@@ -63,6 +63,44 @@ class ForeignCashEntryTests extends MySqlIntegrationTest {
     void status(int expected,Runnable action){assertEquals(expected,assertThrows(ResponseStatusException.class,action::run).getStatusCode().value());}
     void balance(Account account,String expected){assertEquals(0,new BigDecimal(expected).compareTo(accounts.findById(account.getId()).orElseThrow().getBalance()));}
 
+    @Test void statementRelinkHistorySurvivesEncryptedRestoreWithoutCashMovement(){
+        User owner=user();Account inr=account(owner,"INR","100.00");
+        CreateTransactionRequest purchase=new CreateTransactionRequest();purchase.setType(TransactionType.EXPENSE);
+        purchase.setAmount(new BigDecimal("9.00"));purchase.setDescription("Fictional relink purchase");
+        purchase.setSourceAccountId(inr.getId());purchase.setClientRequestId(UUID.randomUUID());
+        long id=transactions.createTransaction(owner.getId(),purchase);balance(inr,"91.00");
+        String fingerprint="a".repeat(64);
+        jdbc.sql("INSERT INTO statement_posted_rows(user_id,account_id,row_hash,transaction_id,created_at,match_kind,"+
+                "unlinked_at,unlink_revision,unlink_request_id,unlink_note) VALUES(:user,:account,:hash,:transaction,"+
+                "UTC_TIMESTAMP(6),'MATCHED',UTC_TIMESTAMP(6),0,:request,'Fictional prior undo')")
+                .param("user",owner.getId()).param("account",inr.getId()).param("hash",fingerprint)
+                .param("transaction",id).param("request",UUID.randomUUID().toString()).update();
+        jdbc.sql("INSERT INTO statement_relinks(user_id,account_id,row_hash,previous_transaction_id,"+
+                "transaction_id,reviewed_revision,request_id,created_at) VALUES(:user,:account,:hash,:previous,"+
+                ":transaction,0,:request,UTC_TIMESTAMP(6))")
+                .param("user",owner.getId()).param("account",inr.getId()).param("hash",fingerprint)
+                .param("previous",id).param("transaction",id).param("request",UUID.randomUUID().toString()).update();
+        var snapshot=exports.export(owner.getId());assertEquals(16,snapshot.get("version"));
+        BackupRestoreService.validateRestorable(json.readTree(json.writeValueAsString(snapshot)));
+        String phrase="fictional statement relink backup";var envelope=backups.create(owner.getId(),phrase);
+        @SuppressWarnings("unchecked") var history=(List<Map<String,Object>>)snapshot.get("statementRelinks");
+        history.getFirst().put("transaction_id",-1);
+        assertThrows(ResponseStatusException.class,()->BackupRestoreService.validateRestorable(
+                json.readTree(json.writeValueAsString(snapshot))));
+        jdbc.sql("DELETE FROM statement_relinks WHERE user_id=:user").param("user",owner.getId()).update();
+        jdbc.sql("DELETE FROM statement_posted_rows WHERE user_id=:user").param("user",owner.getId()).update();
+        jdbc.sql("DELETE FROM transactions WHERE user_id=:user").param("user",owner.getId()).update();
+        jdbc.sql("DELETE FROM accounts WHERE user_id=:user").param("user",owner.getId()).update();
+        UUID session=UUID.randomUUID();var preview=restore.preview(owner.getId(),session,phrase,envelope);
+        assertTrue(preview.restoreAvailable(),preview.message());
+        assertEquals("RESTORED",restore.restore(owner.getId(),session,phrase,envelope,
+                preview.restoreToken(),"RESTORE MY EMPTY LEDGER").status());
+        assertEquals(1,jdbc.sql("SELECT COUNT(*) FROM statement_relinks WHERE user_id=:user")
+                .param("user",owner.getId()).query(Integer.class).single());
+        assertEquals(0,new BigDecimal("91.00").compareTo(jdbc.sql("SELECT balance FROM accounts WHERE user_id=:user")
+                .param("user",owner.getId()).query(BigDecimal.class).single()));
+    }
+
     @Test void adjustedLoanOpeningExportsAValidatedVersionFifteenHistory(){
         User owner=user();Account inr=account(owner,"INR","1000.00");
         long id=loans.open(owner.getId(),new LoanGoalService.OpenLoan(UUID.randomUUID(),inr.getId(),
@@ -70,7 +108,7 @@ class ForeignCashEntryTests extends MySqlIntegrationTest {
         loans.repay(owner.getId(),id,new LoanGoalService.RepayLoan(UUID.randomUUID(),inr.getId(),new BigDecimal("30.00")));
         loans.correctOpening(owner.getId(),id,new LoanGoalService.CorrectOpening(UUID.randomUUID(),
                 loans.events(owner.getId(),id).getLast().id(),new BigDecimal("100.00"),new BigDecimal("120.00")));
-        var snapshot=exports.export(owner.getId());assertEquals(15,snapshot.get("version"));
+        var snapshot=exports.export(owner.getId());assertEquals(16,snapshot.get("version"));
         BackupRestoreService.validateRestorable(json.readTree(json.writeValueAsString(snapshot)));
         String phrase="fictional corrected loan backup";var envelope=backups.create(owner.getId(),phrase);
         @SuppressWarnings("unchecked") var rows=(List<Map<String,Object>>)snapshot.get("loanEvents");
@@ -206,7 +244,7 @@ class ForeignCashEntryTests extends MySqlIntegrationTest {
         assertEquals("2.00",trashed.exactNativeAmount());
         var restore=new TransactionMutationRequest(trashed.revision(),UUID.randomUUID());
         transactions.restore(owner.getId(),id,restore);transactions.restore(owner.getId(),id,restore);balance(usd,"8.00");
-        var snapshot=exports.export(owner.getId());assertEquals(15,snapshot.get("version"));
+        var snapshot=exports.export(owner.getId());assertEquals(16,snapshot.get("version"));
         BackupRestoreService.validateRestorable(json.readTree(json.writeValueAsString(snapshot)));
         @SuppressWarnings("unchecked") var rows=(List<Map<String,Object>>)snapshot.get("transactions");
         rows.getFirst().put("native_amount","3.00");

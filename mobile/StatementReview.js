@@ -66,11 +66,12 @@ export default function StatementReview({token,run,busy,close,hidden}){
   }
   async function matchExisting(){
     if(!review || !matchReview)throw Error('Compare the statement and review one existing entry first.');
-    const result=await request('statements/match',token,{reviewToken:review.reviewToken,
-      line:matchReview.line,transactionId:matchReview.transactionId,expectedRevision:matchReview.revision});
-    setRows(rows.map(r=>r.line===matchReview.line?{...r,status:'ALREADY_MATCHED'}:r));
+    const result=await request(matchReview.relink?'statements/relink':'statements/match',token,{reviewToken:review.reviewToken,
+      line:matchReview.line,transactionId:matchReview.transactionId,expectedRevision:matchReview.revision,
+      ...(matchReview.relink?{requestId:matchReview.requestId}:{})});
+    setRows(rows.map(r=>r.line===matchReview.line?{...r,status:'ALREADY_MATCHED',relinked:!!matchReview.relink}:r));
     setReview(null);setSelected({});setMatchReview(null);
-    setMessage('Statement row matched to existing entry #'+result.transactionId+'. The account balance was not changed. Compare again for other rows.');
+    setMessage('Statement row '+(matchReview.relink?'relinked':'matched')+' to existing entry #'+result.transactionId+'. The account balance was not changed. Compare again for other rows.');
   }
   async function unmatchExisting(){
     if(!review || !unmatchReview || !unmatchNote.trim())throw Error('Review one matched row and explain the correction first.');
@@ -180,7 +181,8 @@ export default function StatementReview({token,run,busy,close,hidden}){
         </>}
         {review && r.status==='ALREADY_MATCHED' && r.candidateTransactionId && <>
           <Text style={s.muted}>Linked entry #{r.candidateTransactionId} · {r.candidateDescription||'No description'} · revision {r.candidateRevision}</Text>
-          {action('Review undo of match #'+r.candidateTransactionId,()=>{setSelected({});setMatchReview(null);setUnmatchNote('');
+          {r.relinked?<Text style={s.muted}>This row was relinked once. Its first undo remains in history; another undo is unavailable in this preview.</Text>:
+          action('Review undo of match #'+r.candidateTransactionId,()=>{setSelected({});setMatchReview(null);setUnmatchNote('');
             setUnmatchReview({line:r.line,transactionId:r.candidateTransactionId,revision:r.candidateRevision,
               date:r.date,side:r.side,amount:r.amount,description:r.description,
               ledgerDescription:r.candidateDescription,requestId:randomUUID()});})}
@@ -189,9 +191,14 @@ export default function StatementReview({token,run,busy,close,hidden}){
           This bank row was unlinked earlier. Its fingerprint remains blocked from posting.
           {r.candidateTransactionId?' One unique current ledger candidate is #'+r.candidateTransactionId+
             ' · '+(r.candidateDescription||'No description')+' · revision '+r.candidateRevision+
-            '. Review it against the bank record; linking again is not yet available.':
+            '. Review it against the bank record before relinking.':
             ' No unique eligible ledger candidate is available for review.'}
         </Text>}
+        {review && r.status==='UNLINKED_REVIEW_REQUIRED' && r.candidateTransactionId &&
+          action('Review relink to entry #'+r.candidateTransactionId,()=>{setSelected({});setUnmatchReview(null);
+            setMatchReview({line:r.line,transactionId:r.candidateTransactionId,revision:r.candidateRevision,
+              date:r.date,side:r.side,amount:r.amount,description:r.description,
+              ledgerDescription:r.candidateDescription,relink:true,requestId:randomUUID()});})}
         {review && r.status==='UNMATCHED' && <>
           {action(selected[r.line]?'✓ Selected for posting':'Select this unmatched row',()=>{setMatchReview(null);setUnmatchReview(null);setSelected(previous=>({...previous,[r.line]:!previous[r.line]}));})}
           {selected[r.line] && <><Text style={s.field}>Category · {r.type}</Text>
@@ -202,11 +209,13 @@ export default function StatementReview({token,run,busy,close,hidden}){
       </View>)}
       <Text style={s.muted}>A possible match is not proof of bank settlement. Previously matched, ambiguous and posted rows cannot be posted here. Transfers require separate manual review.</Text>
       {review && matchReview && <View style={s.item}>
-        <Text style={s.title}>Confirm one existing match</Text>
+        <Text style={s.title}>{matchReview.relink?'Confirm one reviewed relink':'Confirm one existing match'}</Text>
         <Text style={s.muted}>Bank row {matchReview.line}: {matchReview.date} · {matchReview.description} · {matchReview.side} {matchReview.amount}</Text>
         <Text style={s.muted}>Existing ledger entry #{matchReview.transactionId}: {matchReview.ledgerDescription||'No description'}</Text>
-        <Text style={s.warning}>Confirm only after checking the bank and ledger. This saves the row fingerprint and prevents duplicate import; it does not change the account balance.</Text>
-        {action('Confirm match without posting',()=>run(matchExisting))}
+        <Text style={s.warning}>Confirm only after checking the bank and ledger. {matchReview.relink?
+          'The original match and undo remain in history. This preview permits one relink; it cannot be undone a second time yet. ':
+          'This saves the row fingerprint and prevents duplicate import. '}No account balance changes.</Text>
+        {action(matchReview.relink?'Confirm relink without posting':'Confirm match without posting',()=>run(matchExisting))}
       </View>}
       {review && unmatchReview && <View style={s.item}>
         <Text style={s.title}>Review undo of statement match</Text>

@@ -29,7 +29,7 @@ public class PrivacyExportService {
         var profile=rows("SELECT id,email,name,verified_phone,onboarded,ledger_currency,reimbursement_mode,hide_balances FROM users WHERE id=:user",user);
         if(profile.size()!=1)throw new ResponseStatusException(HttpStatus.UNAUTHORIZED);
         var result=new LinkedHashMap<String,Object>();
-        result.put("format","dhan-folio-user-export");result.put("version",15);result.put("exportedAt",Instant.now().toString());
+        result.put("format","dhan-folio-user-export");result.put("version",16);result.put("exportedAt",Instant.now().toString());
         result.put("profile",profile.get(0));
         result.put("accounts",rows("SELECT id,name,type,archived,balance,opening_balance,currency,provider,created_at FROM accounts WHERE user_id=:user ORDER BY id",user));
         result.put("categories",rows("SELECT id,name,type,archived FROM categories WHERE user_id=:user ORDER BY id",user));
@@ -53,6 +53,7 @@ public class PrivacyExportService {
         result.put("upiReviews",rows("SELECT id,client_event_id,amount,direction,counterparty,occurred_at,received_at,reference_id,confirmed_reference_id,status,reviewed_at,linked_transaction_id,source_package,possible_duplicate_of_capture_id FROM upi_captures WHERE user_id=:user ORDER BY id",user));
         result.put("receipts",rows("SELECT r.id,r.transaction_id,r.shared_expense_id,r.upi_capture_id,r.media_type,r.image FROM receipt_attachments r LEFT JOIN transactions t ON t.id=r.transaction_id LEFT JOIN shared_expenses e ON e.id=r.shared_expense_id LEFT JOIN upi_captures u ON u.id=r.upi_capture_id WHERE t.user_id=:user OR e.owner_id=:user OR u.user_id=:user ORDER BY r.id",user));
         result.put("statementPostedRows",rows("SELECT account_id,row_hash,transaction_id,created_at,match_kind,unlinked_at,unlink_revision,unlink_request_id,unlink_note FROM statement_posted_rows WHERE user_id=:user ORDER BY account_id,row_hash",user));
+        result.put("statementRelinks",rows("SELECT account_id,row_hash,previous_transaction_id,transaction_id,reviewed_revision,request_id,created_at FROM statement_relinks WHERE user_id=:user ORDER BY account_id,row_hash",user));
         return result;
     }
 

@@ -8,7 +8,7 @@ This is a local preview for your own learning and personal tracking. The Mac run
 2. Open **Start Lesson 11.command** in the `Dhan-Folio` folder. It uses the existing private `.lesson4` state folder for the local MySQL ledger, auth data and session keys. It does not reset that folder. Leave this Terminal window running while you use the app.
 3. On the Mac, open `http://127.0.0.1:8081/` and sign in. Confirm that an existing fictional account and its entries reappear after a browser reload. If this is your first launch, complete email confirmation in the local test inbox at `http://127.0.0.1:8025/`, then onboarding.
 4. Before entering anything you would want to keep, open **Profile → Personal details and security → Encrypted backup and restore**, complete recent verification and download a passphrase-encrypted backup. Keep the file and passphrase in separate safe locations. On Android, you can select an encrypted backup file for that same guarded preview; follow [Lesson 28](28-backup-file-restore.md). The app's restore path requires a same-email, empty destination and explicit review; it does not overwrite the current ledger. The plain JSON export is readable by anyone with the file.
-5. For Android, keep `Dhan-Folio-Android-Statement-Rereview-Preview.apk` and its `.sha256` checksum beside the project folder, connect the phone by USB with USB debugging enabled, and open **Install Android Preview.command**. The script verifies the checksum, existing package and signing certificate, updates without uninstalling, and forwards port 8092 to the Mac. The Mac and USB connection must stay available for connected features. If the phone is not detected, the script leaves it unchanged.
+5. For Android, keep `Dhan-Folio-Android-Statement-Relink-Guarded-Preview.apk` and its `.sha256` checksum beside the project folder, connect the phone by USB with USB debugging enabled, and open **Install Android Preview.command**. The script verifies the checksum, existing package and signing certificate, updates without uninstalling, and forwards port 8092 to the Mac. The Mac and USB connection must stay available for connected features. If the phone is not detected, the script leaves it unchanged.
 
 ## Quick fictional check
 
@@ -28,4 +28,6 @@ For a fictional loan with later activity, use the reviewed opening-principal cor
 
 Unlinked manual foreign income and expense can now be queued offline with an explicit native amount, rate and rate date. Review the pending two-currency entry before syncing; see [Lesson 37](37-offline-foreign-entries.md). Sync pending entries before making an encrypted backup.
 
-An undone bank statement match can now be re-reviewed read-only. A unique candidate appears when the current ledger still has one exact match, but posting and relinking remain blocked. See [Lesson 38](38-statement-rereview.md).
+An undone bank statement match can now be re-reviewed read-only. A unique candidate appears when the current ledger still has one exact match, and can now be relinked after explicit confirmation. Posting stays blocked. A second undo remains blocked. See [Lesson 38](38-statement-rereview.md).
+
+For one confirmed correction of a mistaken statement undo, follow [Lesson 39](39-statement-relink.md). This changes no cash and keeps the prior audit history.

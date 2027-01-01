@@ -169,7 +169,7 @@ class SecurityIntegrationTests extends MySqlIntegrationTest {
         var exported=call("GET","/api/privacy/export",bearer(token),null);
         assertEquals(200,exported.statusCode());assertTrue(exported.headers().firstValue("Content-Disposition").orElse("").contains("attachment"));
         assertEquals("no-store",exported.headers().firstValue("Cache-Control").orElse(""));
-        var data=body(exported);assertEquals(15,data.get("version").asInt());
+        var data=body(exported);assertEquals(16,data.get("version").asInt());
         assertEquals(owner.getEmail(),data.get("profile").get("email").asText());
         assertEquals(1,data.get("accounts").size());assertEquals(1,data.get("transactions").size());
         assertEquals(1,data.get("refunds").size());assertEquals(1,data.get("budgets").size());
@@ -1010,7 +1010,7 @@ class SecurityIntegrationTests extends MySqlIntegrationTest {
         assertEquals(200,call("POST","/api/security/reauth",bearer(token),
                 "{\"password\":\"Test-only-Password1!\"}").statusCode());
         JsonNode export=body(call("GET","/api/privacy/export",bearer(token),null));
-        assertEquals(15,export.get("version").asInt());
+        assertEquals(16,export.get("version").asInt());
         assertEquals("MATCHED",export.get("statementPostedRows").get(0).get("match_kind").asText());
         assertEquals(1,jdbc.sql("SELECT COUNT(*) FROM transactions WHERE user_id=:user")
                 .param("user",owner.getId()).query(Integer.class).single());
@@ -1062,7 +1062,7 @@ class SecurityIntegrationTests extends MySqlIntegrationTest {
         assertEquals(200,call("POST","/api/security/reauth",bearer(token),
                 "{\"password\":\"Test-only-Password1!\"}").statusCode());
         JsonNode exported=body(call("GET","/api/privacy/export",bearer(token),null));
-        assertEquals(15,exported.get("version").asInt());
+        assertEquals(16,exported.get("version").asInt());
         JsonNode exportedLink=exported.get("statementPostedRows").get(0);
         assertEquals("UNLINKED",exportedLink.get("match_kind").asText());
         assertEquals("Bank row was linked to the wrong entry",exportedLink.get("unlink_note").asText());
@@ -1076,6 +1076,58 @@ class SecurityIntegrationTests extends MySqlIntegrationTest {
         JsonNode ambiguous=body(call("POST","/api/statements/review",bearer(token),input));
         assertEquals("UNLINKED_REVIEW_REQUIRED",ambiguous.get("rows").get(0).get("status").asText());
         assertTrue(ambiguous.get("rows").get(0).get("candidateTransactionId").isNull());
+    }
+    @Test void reviewedStatementRelinkKeepsPriorUndoAndNeverMovesCash() throws Exception {
+        jdbc.sql("UPDATE users SET onboarded=1 WHERE id=:user").param("user",owner.getId()).update();
+        String date=java.time.LocalDate.now(java.time.ZoneId.of("Asia/Kolkata")).minusDays(2).toString();
+        String occurred=java.time.LocalDate.parse(date).atTime(12,0)
+                .atZone(java.time.ZoneId.of("Asia/Kolkata")).toInstant().toString();
+        long transaction=body(call("POST","/api/transactions",bearer(token),json.writeValueAsString(Map.of(
+                "type","EXPENSE","amount","9.00","sourceAccountId",account,
+                "description","Fictional relink entry","occurredAt",occurred)))).get("id").asLong();
+        String input=json.writeValueAsString(Map.of("accountId",account,"rows",List.of(
+                Map.of("date",date,"description","Fictional bank row","debit","9.00"))));
+        JsonNode first=body(call("POST","/api/statements/review",bearer(token),input));
+        String match=json.writeValueAsString(Map.of("reviewToken",first.get("reviewToken").asText(),
+                "line",2,"transactionId",transaction,"expectedRevision",0));
+        assertEquals("MATCHED",body(call("POST","/api/statements/match",bearer(token),match)).get("status").asText());
+        JsonNode linked=body(call("POST","/api/statements/review",bearer(token),input));
+        String undo=json.writeValueAsString(Map.of("reviewToken",linked.get("reviewToken").asText(),
+                "line",2,"transactionId",transaction,"expectedRevision",0,
+                "requestId",UUID.randomUUID().toString(),"note","Fictional mistaken undo"));
+        assertEquals("UNLINKED",body(call("POST","/api/statements/unmatch",bearer(token),undo)).get("status").asText());
+        JsonNode reviewed=body(call("POST","/api/statements/review",bearer(token),input));
+        assertEquals(transaction,reviewed.get("rows").get(0).get("candidateTransactionId").asLong());
+        String relink=json.writeValueAsString(Map.of("reviewToken",reviewed.get("reviewToken").asText(),
+                "line",2,"transactionId",transaction,"expectedRevision",0,
+                "requestId",UUID.randomUUID().toString()));
+        assertEquals(409,call("POST","/api/statements/relink",bearer(otherToken),relink).statusCode());
+        assertEquals("RELINKED",body(call("POST","/api/statements/relink",bearer(token),relink)).get("status").asText());
+        assertEquals("ALREADY_RELINKED",body(call("POST","/api/statements/relink",bearer(token),relink)).get("status").asText());
+        JsonNode linkedAgain=body(call("POST","/api/statements/review",bearer(token),input));
+        assertTrue(linkedAgain.get("rows").get(0).get("relinked").asBoolean());
+        String repeated=json.writeValueAsString(Map.of("reviewToken",linkedAgain.get("reviewToken").asText(),
+                "line",2,"transactionId",transaction,"expectedRevision",0,
+                "requestId",json.readTree(relink).get("requestId").asText()));
+        assertEquals("ALREADY_RELINKED",body(call("POST","/api/statements/relink",bearer(token),repeated)).get("status").asText());
+        assertEquals(409,call("POST","/api/statements/unmatch",bearer(token),json.writeValueAsString(Map.of(
+                "reviewToken",linkedAgain.get("reviewToken").asText(),"line",2,"transactionId",transaction,
+                "expectedRevision",0,"requestId",UUID.randomUUID().toString(),"note","Second undo"))).statusCode());
+        assertEquals(409,call("POST","/api/statements/confirm",bearer(token),json.writeValueAsString(Map.of(
+                "reviewToken",reviewed.get("reviewToken").asText(),"selections",List.of(Map.of(
+                        "line",2,"type","EXPENSE")) ))).statusCode());
+        assertEquals("ALREADY_MATCHED",body(call("POST","/api/statements/review",bearer(token),input))
+                .get("rows").get(0).get("status").asText());
+        assertEquals(0,new java.math.BigDecimal("91.00").compareTo(jdbc.sql("SELECT balance FROM accounts WHERE id=:account")
+                .param("account",account).query(java.math.BigDecimal.class).single()));
+        assertEquals(1,jdbc.sql("SELECT COUNT(*) FROM statement_relinks WHERE user_id=:user")
+                .param("user",owner.getId()).query(Integer.class).single());
+        assertEquals(200,call("POST","/api/security/reauth",bearer(token),
+                "{\"password\":\"Test-only-Password1!\"}").statusCode());
+        JsonNode exported=body(call("GET","/api/privacy/export",bearer(token),null));
+        assertEquals(16,exported.get("version").asInt());
+        assertEquals(transaction,exported.get("statementRelinks").get(0).get("previous_transaction_id").asLong());
+        assertEquals("Fictional mistaken undo",exported.get("statementPostedRows").get(0).get("unlink_note").asText());
     }
     @Test void simultaneousStatementReviewsCannotPostTheSameRowTwice() throws Exception {
         jdbc.sql("UPDATE users SET onboarded=1 WHERE id=:user").param("user",owner.getId()).update();

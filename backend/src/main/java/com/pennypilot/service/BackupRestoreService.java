@@ -34,11 +34,11 @@ public class BackupRestoreService {
     private static final Set<String> SUPPORTED=Set.of("accounts","categories","transactions","refunds","budgets",
             "reconciliations","loans","loanEvents","savingsGoals","currencyTransfers","recurringPlans",
             "recurringOccurrences","friends","groups","groupMembers","sharedExpenses","sharedSplits",
-            "groupSettlements","upiReviews","receipts","statementPostedRows","valuationRates");
+            "groupSettlements","upiReviews","receipts","statementPostedRows","statementRelinks","valuationRates");
     private static final String[] SECTIONS={"accounts","categories","transactions","refunds","budgets",
             "reconciliations","loans","loanEvents","savingsGoals","currencyTransfers","recurringPlans",
             "recurringOccurrences","friends","groups","groupMembers","sharedExpenses","sharedSplits",
-            "groupSettlements","upiReviews","receipts","statementPostedRows","valuationRates"};
+            "groupSettlements","upiReviews","receipts","statementPostedRows","statementRelinks","valuationRates"};
     private static final Set<String> CURRENCIES=Set.of("INR","USD","EUR","GBP","AED");
     private static final Map<String,Set<String>> RESTORED_FIELDS=Map.ofEntries(
             Map.entry("accounts",Set.of("id","name","type","archived","balance","opening_balance","currency","provider","created_at")),
@@ -71,7 +71,9 @@ public class BackupRestoreService {
                     "linked_transaction_id","source_package","possible_duplicate_of_capture_id")),
             Map.entry("receipts",Set.of("id","transaction_id","shared_expense_id","upi_capture_id","media_type","image")),
             Map.entry("statementPostedRows",Set.of("account_id","row_hash","transaction_id","created_at","match_kind",
-                    "unlinked_at","unlink_revision","unlink_request_id","unlink_note")));
+                    "unlinked_at","unlink_revision","unlink_request_id","unlink_note")),
+            Map.entry("statementRelinks",Set.of("account_id","row_hash","previous_transaction_id","transaction_id",
+                    "reviewed_revision","request_id","created_at")));
     private final JdbcClient jdbc;
     private final JsonMapper json;
     private final EncryptedBackupService backups;
@@ -166,12 +168,20 @@ public class BackupRestoreService {
     }
     private static void oneOf(String value,String field,Set<String> allowed){if(!allowed.contains(value))throw invalid("Invalid backup "+field);}
     private static void add(Map<Long,BigDecimal> totals,long account,BigDecimal change){totals.compute(account,(id,old)->old.add(change));}
+    private static boolean statementAccountSide(JsonNode entry,long account){
+        return entry!=null && ("EXPENSE".equals(entry.path("type").asText()) &&
+                Long.valueOf(account).equals(optionalId(entry,"source_account_id")) ||
+                "INCOME".equals(entry.path("type").asText()) &&
+                Long.valueOf(account).equals(optionalId(entry,"destination_account_id")));
+    }
 
     /** Validate every supported row before the first insert, including the final account balance equation. */
     static void validateRestorable(JsonNode root){
         EncryptedBackupService.validate(root);
         int version=root.path("version").asInt();
-        if(version!=4 && version!=5 && version!=6 && version!=7 && version!=8 && version!=9 && version!=10 && version!=11 && version!=12 && version!=13 && version!=14 && version!=15)throw conflict("This older backup has incomplete duplicate or timestamp history; create a fresh backup before restoring");
+        if(version!=4 && version!=5 && version!=6 && version!=7 && version!=8 && version!=9 && version!=10 && version!=11 && version!=12 && version!=13 && version!=14 && version!=15 && version!=16)throw conflict("This older backup has incomplete duplicate or timestamp history; create a fresh backup before restoring");
+        if(version>=16 && !root.has("statementRelinks") || version<16 && root.has("statementRelinks"))
+            throw conflict("Statement relink history does not match backup version");
         Set<String> rootFields=new HashSet<>(Set.of("format","version","exportedAt","profile"));
         rootFields.addAll(Set.of(SECTIONS));
         if(!rootFields.containsAll(root.propertyNames()))throw conflict("Backup has fields this restore version does not understand");
@@ -630,10 +640,28 @@ public class BackupRestoreService {
             if(!receiptTargets.add(target))throw invalid("Duplicate receipt target");
             receiptImage(row);
         }
+        Map<String,JsonNode> statementRelinks=new HashMap<>();Set<String> relinkRequests=new HashSet<>();
+        for(JsonNode relink:root.path("statementRelinks")){
+            long account=id(relink,"account_id"),previous=id(relink,"previous_transaction_id"),
+                    current=id(relink,"transaction_id");
+            String key=account+"|"+string(relink,"row_hash",64,false);
+            String request=string(relink,"request_id",36,false);
+            try{if(!UUID.fromString(request).toString().equals(request))throw new IllegalArgumentException();}
+            catch(Exception bad){throw invalid("Invalid statement relink request ID");}
+            JsonNode before=transactions.get(previous),after=transactions.get(current);
+            JsonNode revision=relink.path("reviewed_revision");
+            if(before==null || after==null || !revision.isIntegralNumber() || revision.asLong()<0 ||
+                    revision.asLong()>after.path("revision").asLong() ||
+                    !relinkRequests.add(request) || statementRelinks.putIfAbsent(key,relink)!=null ||
+                    !string(relink,"row_hash",64,false).matches("[0-9a-f]{64}") ||
+                    time(relink,"created_at",false).isBefore(time(before,"created_at",false)))
+                throw invalid("Invalid statement relink history");
+        }
         Set<Long> claimedStatementTransactions=new HashSet<>();
         for(JsonNode row:root.path("statementPostedRows")){
             long account=id(row,"account_id"),transaction=id(row,"transaction_id");
             JsonNode entry=transactions.get(transaction);String fingerprint=string(row,"row_hash",64,false);
+            JsonNode relink=statementRelinks.remove(account+"|"+fingerprint);
             if(version>=13 && !row.has("match_kind"))throw invalid("Missing statement match kind");
             if(version<13 && row.has("match_kind"))throw invalid("Statement match kind needs a newer backup version");
             for(String field:List.of("unlinked_at","unlink_revision","unlink_request_id","unlink_note"))
@@ -653,9 +681,21 @@ public class BackupRestoreService {
                     throw invalid("Incomplete statement unlink history");
                 try{if(!UUID.fromString(unlinkRequest).toString().equals(unlinkRequest))throw new IllegalArgumentException();}
                 catch(Exception bad){throw invalid("Invalid statement unlink request ID");}
-            }else if(row.hasNonNull("unlinked_at") || row.hasNonNull("unlink_revision") ||
-                    row.hasNonNull("unlink_request_id") || row.hasNonNull("unlink_note"))
+            }else if(relink==null && (row.hasNonNull("unlinked_at") || row.hasNonNull("unlink_revision") ||
+                    row.hasNonNull("unlink_request_id") || row.hasNonNull("unlink_note")))
                 throw invalid("Active statement row has unlink history");
+            if(relink!=null){
+                long previous=id(relink,"previous_transaction_id");
+                JsonNode prior=transactions.get(previous);
+                if(!"MATCHED".equals(kind) || unlinkedAt==null || unlinkRevision==null ||
+                        unlinkRequest==null || unlinkNote==null || unlinkNote.isBlank() ||
+                        id(relink,"transaction_id")!=transaction ||
+                        time(relink,"created_at",false).isBefore(unlinkedAt) ||
+                        prior==null || !statementAccountSide(prior,account) ||
+                        !statementAccountSide(entry,account) ||
+                        previous!=transaction && !claimedStatementTransactions.add(previous))
+                    throw invalid("Statement relink does not match its prior unlink and current target");
+            }
             if(!fingerprint.matches("[0-9a-f]{64}") || entry==null ||
                     !claimedStatementTransactions.add(transaction) ||
                     "MATCHED".equals(kind) && time(entry,"deleted_at",true)!=null ||
@@ -668,6 +708,7 @@ public class BackupRestoreService {
             if(unlinkedAt!=null && unlinkedAt.isBefore(createdAt))
                 throw invalid("Statement unlink predates its match");
         }
+        if(!statementRelinks.isEmpty())throw invalid("Statement relink has no owned row");
         for(JsonNode row:root.path("accounts"))if(totals.get(id(row,"id")).compareTo(amount(row,"balance",false))!=0)
             throw invalid("Account balance does not match opening balance and ledger movements");
     }
@@ -925,6 +966,16 @@ public class BackupRestoreService {
                         row.path("unlink_revision").asLong():null)
                 .param("request",snapshot.path("version").asInt()>=14?string(row,"unlink_request_id",36,true):null)
                 .param("note",snapshot.path("version").asInt()>=14?string(row,"unlink_note",255,true):null).update();
+        for(JsonNode row:snapshot.path("statementRelinks"))jdbc.sql("INSERT INTO statement_relinks(user_id,account_id,row_hash,previous_transaction_id,transaction_id,reviewed_revision,request_id,created_at) " +
+                "VALUES(:user,:account,:hash,:previous,:transaction,:revision,:request,:created)")
+                .param("user",user).param("account",mapped(accounts,id(row,"account_id")))
+                .param("hash",string(row,"row_hash",64,false))
+                .param("previous",mapped(transactions,id(row,"previous_transaction_id")))
+                .param("transaction",mapped(transactions,id(row,"transaction_id")))
+                .param("revision",row.path("reviewed_revision").asLong())
+                .param("request",UUID.nameUUIDFromBytes(("restore-statement-relink|"+user+"|"+
+                        id(row,"account_id")+"|"+string(row,"row_hash",64,false)).getBytes(StandardCharsets.UTF_8)).toString())
+                .param("created",time(row,"created_at",false)).update();
         jdbc.sql("UPDATE backup_restore_grants SET consumed_at=UTC_TIMESTAMP(6) WHERE token_hash=:token")
                 .param("token",hash(token)).update();
         Map<String,Integer> restored=new LinkedHashMap<>();

@@ -38,4 +38,10 @@ public class StatementImportController {
         return ResponseEntity.ok().header(HttpHeaders.CACHE_CONTROL,"no-store")
                 .body(imports.unmatch((Long)auth.getPrincipal(),input));
     }
+    @PostMapping("/relink")
+    public ResponseEntity<StatementImportService.MatchResult> relink(Authentication auth,
+            @RequestBody StatementImportService.Relink input){
+        return ResponseEntity.ok().header(HttpHeaders.CACHE_CONTROL,"no-store")
+                .body(imports.relink((Long)auth.getPrincipal(),input));
+    }
 }

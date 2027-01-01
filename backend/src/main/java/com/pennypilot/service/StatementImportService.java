@@ -43,7 +43,8 @@ public class StatementImportService {
     private record Row(int line,LocalDate date,String description,String side,BigDecimal amount,String hash,
                        String reviewedStatus){}
     public record ReviewedRow(int line,LocalDate date,String description,String side,String type,BigDecimal amount,
-                              String status,Long candidateTransactionId,Long candidateRevision,String candidateDescription){}
+                              String status,Long candidateTransactionId,Long candidateRevision,String candidateDescription,
+                              boolean relinked){}
     public record Preview(String reviewToken,long accountId,String accountName,String currency,List<ReviewedRow> rows,String message){}
     public record Selection(int line,String type,Long categoryId){}
     public record Confirm(String reviewToken,List<Selection> selections){}
@@ -54,6 +55,7 @@ public class StatementImportService {
     public record Unmatch(String reviewToken,Integer line,Long transactionId,Long expectedRevision,
                           UUID requestId,String note){}
     public record UnmatchResult(String status,long transactionId){}
+    public record Relink(String reviewToken,Integer line,Long transactionId,Long expectedRevision,UUID requestId){}
     private record Candidate(long id,long revision,String description,boolean claimed){}
     private record Claim(long transactionId,String kind,String requestId,String note){}
     private record Account(long id,String name,String currency,String ledgerCurrency,boolean archived,String type){}
@@ -111,8 +113,9 @@ public class StatementImportService {
         Map<String,Integer> counts=new HashMap<>();for(Row row:rows)counts.merge(matchKey(row),1,Integer::sum);return counts;
     }
     private List<Candidate> candidates(long user,long account,Row row){
-        return jdbc.sql("SELECT t.id,t.revision,t.description,EXISTS(SELECT 1 FROM statement_posted_rows p " +
-                "WHERE p.user_id=:user AND p.transaction_id=t.id) FROM transactions t WHERE t.user_id=:user " +
+        return jdbc.sql("SELECT t.id,t.revision,t.description,(EXISTS(SELECT 1 FROM statement_posted_rows p " +
+                "WHERE p.user_id=:user AND p.transaction_id=t.id) OR EXISTS(SELECT 1 FROM statement_relinks h " +
+                "WHERE h.user_id=:user AND h.previous_transaction_id=t.id)) FROM transactions t WHERE t.user_id=:user " +
                 "AND t.deleted_at IS NULL AND t.type=:type AND t.amount=:amount AND " +
                 ("DEBIT".equals(row.side())?"t.source_account_id":"t.destination_account_id")+"=:account " +
                 "AND DATE(t.occurred_at + INTERVAL 330 MINUTE)=:date " +
@@ -129,6 +132,8 @@ public class StatementImportService {
                 "AND DATE(t.occurred_at + INTERVAL 330 MINUTE)=:date " +
                 "AND NOT EXISTS(SELECT 1 FROM statement_posted_rows p WHERE p.user_id=:user " +
                 "AND p.transaction_id=t.id AND NOT(p.account_id=:account AND p.row_hash=:hash AND p.match_kind='UNLINKED')) " +
+                "AND NOT EXISTS(SELECT 1 FROM statement_relinks h WHERE h.user_id=:user " +
+                "AND h.previous_transaction_id=t.id AND NOT(h.account_id=:account AND h.row_hash=:hash)) " +
                 "ORDER BY t.id LIMIT 2")
                 .param("user",user).param("type",type(row)).param("amount",row.amount())
                 .param("account",account).param("date",java.sql.Date.valueOf(row.date()))
@@ -168,9 +173,13 @@ public class StatementImportService {
                             .param("user",user).param("account",account.id()).param("hash",row.hash())
                             .query((rs,n)->new Candidate(rs.getLong(1),rs.getLong(2),rs.getString(3),true))
                             .optional().orElse(null):null;
+            boolean relinked="ALREADY_MATCHED".equals(state) && jdbc.sql(
+                    "SELECT id FROM statement_relinks WHERE user_id=:user AND account_id=:account AND row_hash=:hash")
+                    .param("user",user).param("account",account.id()).param("hash",row.hash())
+                    .query(Long.class).optional().isPresent();
             return new ReviewedRow(row.line(),row.date(),row.description(),row.side(),type(row),row.amount(),state,
                     candidate==null?null:candidate.id(),candidate==null?null:candidate.revision(),
-                    candidate==null?null:candidate.description());
+                    candidate==null?null:candidate.description(),relinked);
         }).toList();
         String token=UUID.randomUUID().toString()+UUID.randomUUID();
         jdbc.sql("DELETE FROM statement_reviews WHERE expires_at < :cutoff")
@@ -321,6 +330,10 @@ public class StatementImportService {
             throw conflict("Statement row was already unlinked; it remains blocked from posting");
         }
         if(!"MATCHED".equals(claim.kind()))throw conflict("Only reviewed existing-entry matches can be unlinked");
+        if(jdbc.sql("SELECT id FROM statement_relinks WHERE user_id=:user AND account_id=:account AND row_hash=:hash")
+                .param("user",user).param("account",account.id()).param("hash",row.hash())
+                .query(Long.class).optional().isPresent())
+            throw conflict("A relinked row cannot be undone again in this preview; retain its audit history");
         Long revision=jdbc.sql("SELECT revision FROM transactions WHERE id=:id AND user_id=:user FOR UPDATE")
                 .param("id",input.transactionId()).param("user",user).query(Long.class).optional()
                 .orElseThrow(()->conflict("Matched transaction is missing"));
@@ -331,6 +344,79 @@ public class StatementImportService {
                 .param("revision",revision).param("request",input.requestId().toString())
                 .param("note",note).param("user",user).param("account",account.id()).param("hash",row.hash()).update();
         UnmatchResult result=new UnmatchResult("UNLINKED",input.transactionId());
+        jdbc.sql("UPDATE statement_reviews SET consumed_at=UTC_TIMESTAMP(6),selection_hash=:selection,result_json=:result WHERE token_hash=:token")
+                .param("selection",selectionHash).param("result",json.writeValueAsString(result))
+                .param("token",hash(input.reviewToken())).update();
+        return result;
+    }
+
+    /** One reviewed relink after an undo; the old target and undo details remain in history. */
+    @Transactional
+    public MatchResult relink(long user,Relink input){
+        if(input==null || input.reviewToken()==null || input.reviewToken().length()>100 ||
+                input.line()==null || input.line()<2 || input.transactionId()==null || input.transactionId()<=0 ||
+                input.expectedRevision()==null || input.expectedRevision()<0 || input.requestId()==null)
+            throw invalid("Review one unique candidate after comparing the statement again");
+        jdbc.sql("SELECT id FROM users WHERE id=:user FOR UPDATE").param("user",user).query(Long.class)
+                .optional().orElseThrow(()->new ResponseStatusException(HttpStatus.UNAUTHORIZED));
+        Batch batch=jdbc.sql("SELECT user_id,account_id,rows_json,expires_at,selection_hash,result_json FROM statement_reviews WHERE token_hash=:token FOR UPDATE")
+                .param("token",hash(input.reviewToken())).query((rs,n)->new Batch(rs.getLong(1),rs.getLong(2),rs.getString(3),
+                        rs.getTimestamp(4).toInstant(),rs.getString(5),rs.getString(6))).optional()
+                .orElseThrow(()->conflict("Statement review expired or missing"));
+        if(batch.user()!=user)throw conflict("Statement review belongs to another account");
+        String selectionHash=hash("RELINK|"+input.line()+"|"+input.transactionId()+"|"+
+                input.expectedRevision()+"|"+input.requestId());
+        if(batch.selectionHash()!=null){
+            if(!batch.selectionHash().equals(selectionHash))throw conflict("This review was already used differently");
+            return new MatchResult("ALREADY_RELINKED",input.transactionId());
+        }
+        if(batch.expires().isBefore(Instant.now()))throw conflict("Statement review expired; compare again");
+        Account account=account(user,batch.account());supported(account);
+        List<Row> rows=readRows(batch.rowsJson());
+        Row row=rows.stream().filter(item->item.line()==input.line()).findFirst()
+                .orElseThrow(()->invalid("Statement row not found"));
+        var oldRequest=jdbc.sql("SELECT account_id,row_hash,transaction_id,reviewed_revision FROM statement_relinks " +
+                        "WHERE user_id=:user AND request_id=:request")
+                .param("user",user).param("request",input.requestId().toString())
+                .query((rs,n)->new Object[]{rs.getLong(1),rs.getString(2),rs.getLong(3),rs.getLong(4)})
+                .optional().orElse(null);
+        if(oldRequest!=null){
+            if((Long)oldRequest[0]==account.id() && row.hash().equals(oldRequest[1]) &&
+                    input.transactionId().equals(oldRequest[2]) && input.expectedRevision().equals(oldRequest[3]))
+                return new MatchResult("ALREADY_RELINKED",input.transactionId());
+            throw conflict("Request ID belongs to different statement relink details");
+        }
+        if(!"UNLINKED_REVIEW_REQUIRED".equals(row.reviewedStatus()) ||
+                frequencies(rows).getOrDefault(matchKey(row),0)!=1)
+            throw conflict("Compare one unlinked, non-ambiguous row again");
+        Claim claim=jdbc.sql("SELECT transaction_id,match_kind,unlink_request_id,unlink_note FROM statement_posted_rows " +
+                "WHERE user_id=:user AND account_id=:account AND row_hash=:hash FOR UPDATE")
+                .param("user",user).param("account",account.id()).param("hash",row.hash())
+                .query((rs,n)->new Claim(rs.getLong(1),rs.getString(2),rs.getString(3),rs.getString(4)))
+                .optional().orElseThrow(()->conflict("Statement row history is missing"));
+        if(!"UNLINKED".equals(claim.kind()))throw conflict("Statement row changed; compare again");
+        if(jdbc.sql("SELECT id FROM statement_relinks WHERE user_id=:user AND account_id=:account AND row_hash=:hash")
+                .param("user",user).param("account",account.id()).param("hash",row.hash())
+                .query(Long.class).optional().isPresent())throw conflict("This row was already relinked");
+        List<Candidate> choices=unlinkedCandidates(user,account.id(),row);
+        if(choices.size()!=1 || choices.getFirst().id()!=input.transactionId() ||
+                choices.getFirst().revision()!=input.expectedRevision())
+            throw conflict("Candidate changed or is ambiguous; compare again");
+        Long revision=jdbc.sql("SELECT revision FROM transactions WHERE id=:id AND user_id=:user AND deleted_at IS NULL FOR UPDATE")
+                .param("id",input.transactionId()).param("user",user).query(Long.class).optional()
+                .orElseThrow(()->conflict("Candidate no longer exists"));
+        if(!revision.equals(input.expectedRevision()) || unlinkedCandidates(user,account.id(),row).size()!=1)
+            throw conflict("Candidate changed; compare again");
+        jdbc.sql("INSERT INTO statement_relinks(user_id,account_id,row_hash,previous_transaction_id,transaction_id,reviewed_revision,request_id,created_at) " +
+                        "VALUES(:user,:account,:hash,:previous,:transaction,:revision,:request,UTC_TIMESTAMP(6))")
+                .param("user",user).param("account",account.id()).param("hash",row.hash())
+                .param("previous",claim.transactionId()).param("transaction",input.transactionId())
+                .param("revision",revision).param("request",input.requestId().toString()).update();
+        jdbc.sql("UPDATE statement_posted_rows SET transaction_id=:transaction,match_kind='MATCHED' " +
+                        "WHERE user_id=:user AND account_id=:account AND row_hash=:hash")
+                .param("transaction",input.transactionId()).param("user",user)
+                .param("account",account.id()).param("hash",row.hash()).update();
+        MatchResult result=new MatchResult("RELINKED",input.transactionId());
         jdbc.sql("UPDATE statement_reviews SET consumed_at=UTC_TIMESTAMP(6),selection_hash=:selection,result_json=:result WHERE token_hash=:token")
                 .param("selection",selectionHash).param("result",json.writeValueAsString(result))
                 .param("token",hash(input.reviewToken())).update();

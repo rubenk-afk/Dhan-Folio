@@ -699,6 +699,7 @@ public class TransactionService {
                 "SELECT COUNT(*) FROM upi_captures WHERE linked_transaction_id = :id",
                 "SELECT COUNT(*) FROM group_settlements WHERE linked_transaction_id = :id",
                 "SELECT COUNT(*) FROM statement_posted_rows WHERE transaction_id = :id",
+                "SELECT COUNT(*) FROM statement_relinks WHERE previous_transaction_id = :id OR transaction_id = :id",
                 "SELECT COUNT(*) FROM recurring_occurrences WHERE transaction_id = :id")) {
             Number count=(Number)entityManager.createNativeQuery(sql).setParameter("id",id).getSingleResult();
             if(count.longValue()>0)return true;

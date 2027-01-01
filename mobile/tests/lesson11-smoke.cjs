@@ -188,6 +188,11 @@ async function main() {
   await request('statements/confirm','POST',{reviewToken:blocked.reviewToken,
     selections:[{line:blocked.rows[0].line,type:'EXPENSE'}]},409);
   assert.equal((await request('accounts')).find(account=>account.id===bank.id).exactBalance,balanceBeforeMatch);
+  const relink={reviewToken:blocked.reviewToken,line:blocked.rows[0].line,
+    transactionId:existing,expectedRevision:blocked.rows[0].candidateRevision,requestId:randomUUID()};
+  assert.equal((await request('statements/relink','POST',relink)).status,'RELINKED');
+  assert.equal((await request('statements/relink','POST',relink)).status,'ALREADY_RELINKED');
+  assert.equal((await request('accounts')).find(account=>account.id===bank.id).exactBalance,balanceBeforeMatch);
 
   const usd = (await request('accounts', 'POST',
     {name: 'Fictional USD', type: 'BANK', currency: 'USD', initialBalance: '10.00'}, 201)).id;
