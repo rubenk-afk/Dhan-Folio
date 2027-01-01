@@ -1050,6 +1050,8 @@ class SecurityIntegrationTests extends MySqlIntegrationTest {
         assertEquals("ALREADY_UNLINKED",body(call("POST","/api/statements/unmatch",bearer(token),unmatch)).get("status").asText());
         JsonNode reimport=body(call("POST","/api/statements/review",bearer(token),input));
         assertEquals("UNLINKED_REVIEW_REQUIRED",reimport.get("rows").get(0).get("status").asText());
+        assertEquals(transaction,reimport.get("rows").get(0).get("candidateTransactionId").asLong());
+        assertEquals(0,reimport.get("rows").get(0).get("candidateRevision").asLong());
         assertEquals(409,call("POST","/api/statements/confirm",bearer(token),json.writeValueAsString(Map.of(
                 "reviewToken",reimport.get("reviewToken").asText(),"selections",List.of(Map.of(
                         "line",2,"type","EXPENSE"))))).statusCode());
@@ -1068,6 +1070,12 @@ class SecurityIntegrationTests extends MySqlIntegrationTest {
                 .param("account",account).query(java.math.BigDecimal.class).single()));
         assertEquals(1,jdbc.sql("SELECT COUNT(*) FROM transactions WHERE user_id=:user")
                 .param("user",owner.getId()).query(Integer.class).single());
+        body(call("POST","/api/transactions",bearer(token),json.writeValueAsString(Map.of(
+                "type","EXPENSE","amount","9.00","sourceAccountId",account,
+                "description","Another fictional shop","occurredAt",occurred))));
+        JsonNode ambiguous=body(call("POST","/api/statements/review",bearer(token),input));
+        assertEquals("UNLINKED_REVIEW_REQUIRED",ambiguous.get("rows").get(0).get("status").asText());
+        assertTrue(ambiguous.get("rows").get(0).get("candidateTransactionId").isNull());
     }
     @Test void simultaneousStatementReviewsCannotPostTheSameRowTwice() throws Exception {
         jdbc.sql("UPDATE users SET onboarded=1 WHERE id=:user").param("user",owner.getId()).update();

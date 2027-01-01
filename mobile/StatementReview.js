@@ -185,6 +185,13 @@ export default function StatementReview({token,run,busy,close,hidden}){
               date:r.date,side:r.side,amount:r.amount,description:r.description,
               ledgerDescription:r.candidateDescription,requestId:randomUUID()});})}
         </>}
+        {review && r.status==='UNLINKED_REVIEW_REQUIRED' && <Text style={s.warning}>
+          This bank row was unlinked earlier. Its fingerprint remains blocked from posting.
+          {r.candidateTransactionId?' One unique current ledger candidate is #'+r.candidateTransactionId+
+            ' · '+(r.candidateDescription||'No description')+' · revision '+r.candidateRevision+
+            '. Review it against the bank record; linking again is not yet available.':
+            ' No unique eligible ledger candidate is available for review.'}
+        </Text>}
         {review && r.status==='UNMATCHED' && <>
           {action(selected[r.line]?'✓ Selected for posting':'Select this unmatched row',()=>{setMatchReview(null);setUnmatchReview(null);setSelected(previous=>({...previous,[r.line]:!previous[r.line]}));})}
           {selected[r.line] && <><Text style={s.field}>Category · {r.type}</Text>

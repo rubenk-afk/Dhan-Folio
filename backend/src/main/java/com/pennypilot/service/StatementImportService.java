@@ -121,6 +121,20 @@ public class StatementImportService {
                 .param("date",java.sql.Date.valueOf(row.date()))
                 .query((rs,n)->new Candidate(rs.getLong(1),rs.getLong(2),rs.getString(3),rs.getBoolean(4))).list();
     }
+    /** Read-only re-review. The row's own unlink tombstone does not make its former target unavailable. */
+    private List<Candidate> unlinkedCandidates(long user,long account,Row row){
+        return jdbc.sql("SELECT t.id,t.revision,t.description,FALSE FROM transactions t WHERE t.user_id=:user " +
+                "AND t.deleted_at IS NULL AND t.type=:type AND t.amount=:amount AND " +
+                ("DEBIT".equals(row.side())?"t.source_account_id":"t.destination_account_id")+"=:account " +
+                "AND DATE(t.occurred_at + INTERVAL 330 MINUTE)=:date " +
+                "AND NOT EXISTS(SELECT 1 FROM statement_posted_rows p WHERE p.user_id=:user " +
+                "AND p.transaction_id=t.id AND NOT(p.account_id=:account AND p.row_hash=:hash AND p.match_kind='UNLINKED')) " +
+                "ORDER BY t.id LIMIT 2")
+                .param("user",user).param("type",type(row)).param("amount",row.amount())
+                .param("account",account).param("date",java.sql.Date.valueOf(row.date()))
+                .param("hash",row.hash())
+                .query((rs,n)->new Candidate(rs.getLong(1),rs.getLong(2),rs.getString(3),false)).list();
+    }
     private String status(long user,long account,Row row,Map<String,Integer> frequencies){
         if(frequencies.getOrDefault(matchKey(row),0)>1)return "AMBIGUOUS";
         String claimed=jdbc.sql("SELECT match_kind FROM statement_posted_rows WHERE user_id=:user AND account_id=:account AND row_hash=:hash")
@@ -144,7 +158,10 @@ public class StatementImportService {
         List<ReviewedRow> reviewed=rows.stream().map(row->{
             String state=status(user,account.id(),row,frequencies);
             savedRows.add(new Row(row.line(),row.date(),row.description(),row.side(),row.amount(),row.hash(),state));
+            List<Candidate> unlinked="UNLINKED_REVIEW_REQUIRED".equals(state) &&
+                    frequencies.getOrDefault(matchKey(row),0)==1?unlinkedCandidates(user,account.id(),row):List.of();
             Candidate candidate="POSSIBLE_MATCH".equals(state)?candidates(user,account.id(),row).getFirst():
+                    unlinked.size()==1?unlinked.getFirst():
                     "ALREADY_MATCHED".equals(state)?jdbc.sql("SELECT t.id,t.revision,t.description,TRUE " +
                             "FROM statement_posted_rows p JOIN transactions t ON t.id=p.transaction_id " +
                             "WHERE p.user_id=:user AND p.account_id=:account AND p.row_hash=:hash AND t.user_id=:user")

@@ -184,6 +184,7 @@ async function main() {
   assert.equal((await request('statements/unmatch','POST',undo)).status,'ALREADY_UNLINKED');
   const blocked=await request('statements/review','POST',{accountId:bank.id,rows:matchRows});
   assert.equal(blocked.rows[0].status,'UNLINKED_REVIEW_REQUIRED');
+  assert.equal(blocked.rows[0].candidateTransactionId,existing);
   await request('statements/confirm','POST',{reviewToken:blocked.reviewToken,
     selections:[{line:blocked.rows[0].line,type:'EXPENSE'}]},409);
   assert.equal((await request('accounts')).find(account=>account.id===bank.id).exactBalance,balanceBeforeMatch);
