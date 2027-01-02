@@ -143,8 +143,10 @@ class FinancialIntegrityTests extends MySqlIntegrationTest {
     @Test void matchedRepaymentReceivedAcrossMonthsPreservesCashAndPurchaseCost() {
         var month=java.time.YearMonth.now(java.time.ZoneId.of("Asia/Kolkata"));
         var previous=month.minusMonths(1);
+        Long category=expenseCategory();
         tx.executeWithoutResult(s->em.find(Account.class,bank).setBalance(new BigDecimal("1000")));
         var purchase=payment(TransactionType.EXPENSE,"60",bank,null);
+        purchase.setCategoryId(category);
         purchase.setOccurredAt(previous.atDay(12).atTime(12,0)
                 .atZone(java.time.ZoneId.of("Asia/Kolkata")).toInstant());
         Long purchaseId=transactions.createTransaction(user,purchase);
@@ -166,11 +168,23 @@ class FinancialIntegrityTests extends MySqlIntegrationTest {
         assertEquals("40.00",receiptReport.income());
         assertEquals("40.00",receiptReport.reimbursements().received());
         assertEquals("0.00",receiptReport.reimbursements().paid());
+        assertEquals("40.00",receiptReport.reimbursements().receivedByCategory().getFirst().amount());
+        assertEquals("0.00",receiptReport.reimbursements().unallocatedReceived());
         assertEquals("0.00",receiptReport.personalCost().net());
+        expenses.createExpense(user,group,new CreateSharedExpenseRequest("Uncategorized bill",null,
+                new BigDecimal("10"),friend,null,null,SharedSplitMode.EQUAL,
+                List.of(new SharedExpenseParticipantRequest(null,null),
+                        new SharedExpenseParticipantRequest(friend,null))));
+        var uncertain=analytics.report(user,month.getYear(),month.getMonthValue()).reimbursements();
+        assertTrue(uncertain.receivedByCategory().isEmpty());
+        assertEquals("40.00",uncertain.unallocatedReceived());
+        assertEquals("40.00",uncertain.received());
         status(409,()->transactions.trash(user,receipt,new TransactionMutationRequest(0L,UUID.randomUUID())));
         status(409,()->settlements.voidSettlement(user,group,settlement.id()));
         settlements.unlinkCash(user,group,settlement.id());
         assertNull(settlements.getSettlement(user,group,settlement.id()).linkedTransactionId());
+        assertEquals("0.00",analytics.report(user,month.getYear(),month.getMonthValue())
+                .reimbursements().unallocatedReceived());
         amount("980",money(bank));
     }
 
@@ -214,6 +228,7 @@ class FinancialIntegrityTests extends MySqlIntegrationTest {
         var report=analytics.report(user,month.getYear(),month.getMonthValue());
         assertEquals("25.00",report.grossSpending());
         assertEquals("25.00",report.reimbursements().paid());
+        assertEquals("25.00",report.reimbursements().unallocatedPaid());
         assertEquals("0.00",report.personalCost().net());
         assertEquals("25.00",analytics.report(user,previous.getYear(),previous.getMonthValue()).personalCost().net());
         amount("75",money(bank));

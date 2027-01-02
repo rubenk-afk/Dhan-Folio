@@ -213,7 +213,8 @@ public class AnalyticsService {
                                 String netSpending, String savings, String savingsRate, List<Line> categories,
                                 List<Line> merchants, List<Trend> trend, PersonalCost personalCost,
                                 ReimbursementCash reimbursements, LoanInterest loanInterest) {}
-    public record ReimbursementCash(String received,String paid) {}
+    public record ReimbursementCash(String received,String paid,List<Line> receivedByCategory,
+                                    List<Line> paidByCategory,String unallocatedReceived,String unallocatedPaid) {}
     public record LoanInterest(String received,String paid) {}
     public record PersonalCost(String gross, String purchasePeriodRefunds, String net,
                                String sharedOwnerShares, String linkedPaymentsReplaced) {}
@@ -267,6 +268,8 @@ public class AnalyticsService {
     }
 
     private record CashTotals(BigDecimal received,BigDecimal paid) {}
+    private record CashCategory(long id,String name) {}
+    private record SettlementCash(BigDecimal amount,boolean received,Long categoryId,String categoryName) {}
     private CashTotals loanInterest(long userId,Instant start,Instant end) {
         return jdbc.sql("""
                 SELECT COALESCE(SUM(CASE WHEN l.direction='LENT' THEN
@@ -284,17 +287,51 @@ public class AnalyticsService {
                 .param("end",java.time.LocalDateTime.ofInstant(end,java.time.ZoneOffset.UTC))
                 .query((row,n)->new CashTotals(row.getBigDecimal(1),row.getBigDecimal(2))).single();
     }
-    private CashTotals reimbursementCash(long userId,Instant start,Instant end) {
-        return jdbc.sql("""
-                SELECT COALESCE(SUM(CASE WHEN s.to_friend_id IS NULL THEN s.amount ELSE 0 END),0),
-                       COALESCE(SUM(CASE WHEN s.from_friend_id IS NULL THEN s.amount ELSE 0 END),0)
+    private ReimbursementCash reimbursementCash(long userId,Instant start,Instant end) {
+        // The settlement amount belongs to the cash-entry month. Group bills supply a category
+        // only when all active bills have the same explicit category; no proportional guessing.
+        var rows=jdbc.sql("""
+                SELECT s.amount,s.to_friend_id IS NULL,g.category_id,c.name
                 FROM group_settlements s JOIN transactions t ON t.id=s.linked_transaction_id
+                LEFT JOIN (
+                    SELECT e.group_id,MIN(COALESCE(source.category_id,e.category_id)) category_id,
+                           COUNT(*) bills,COUNT(COALESCE(source.category_id,e.category_id)) categorized,
+                           COUNT(DISTINCT COALESCE(source.category_id,e.category_id)) category_count,
+                           SUM(CASE WHEN source.category_id IS NOT NULL AND e.category_id IS NOT NULL
+                                         AND source.category_id<>e.category_id THEN 1 ELSE 0 END) conflicting
+                    FROM shared_expenses e
+                    LEFT JOIN transactions source ON source.id=e.source_transaction_id AND source.user_id=e.owner_id
+                    WHERE e.owner_id=:user AND e.voided=0 GROUP BY e.group_id
+                ) g ON g.group_id=s.group_id AND g.bills=g.categorized
+                     AND g.category_count=1 AND g.conflicting=0
+                LEFT JOIN categories c ON c.id=g.category_id AND c.user_id=:user AND c.type='EXPENSE'
                 WHERE s.owner_id=:user AND t.user_id=:user AND s.voided=0
                   AND t.deleted_at IS NULL AND t.occurred_at>=:start AND t.occurred_at<:end
                 """).param("user",userId)
                 .param("start",java.time.LocalDateTime.ofInstant(start,java.time.ZoneOffset.UTC))
                 .param("end",java.time.LocalDateTime.ofInstant(end,java.time.ZoneOffset.UTC))
-                .query((row,n)->new CashTotals(row.getBigDecimal(1),row.getBigDecimal(2))).single();
+                .query((row,n)->new SettlementCash(row.getBigDecimal(1),row.getBoolean(2),
+                        row.getObject(3)==null?null:row.getLong(3),row.getString(4))).list();
+        BigDecimal received=BigDecimal.ZERO,paid=BigDecimal.ZERO,unallocatedReceived=BigDecimal.ZERO,
+                unallocatedPaid=BigDecimal.ZERO;
+        Map<CashCategory,BigDecimal> receivedCategories=new HashMap<>(),paidCategories=new HashMap<>();
+        for(var row:rows){
+            if(row.received()) received=received.add(row.amount()); else paid=paid.add(row.amount());
+            if(row.categoryId()==null || row.categoryName()==null) {
+                if(row.received())unallocatedReceived=unallocatedReceived.add(row.amount());
+                else unallocatedPaid=unallocatedPaid.add(row.amount());
+            } else {
+                var target=row.received()?receivedCategories:paidCategories;
+                target.merge(new CashCategory(row.categoryId(),row.categoryName()),row.amount(),BigDecimal::add);
+            }
+        }
+        return new ReimbursementCash(money(received),money(paid),cashCategoryLines(receivedCategories),
+                cashCategoryLines(paidCategories),money(unallocatedReceived),money(unallocatedPaid));
+    }
+    private List<Line> cashCategoryLines(Map<CashCategory,BigDecimal> amounts) {
+        return amounts.entrySet().stream().sorted(Comparator.comparing((Map.Entry<CashCategory,BigDecimal> row)->
+                        row.getValue()).reversed().thenComparing(row->row.getKey().name()))
+                .map(row->new Line(row.getKey().name(),money(row.getValue()))).toList();
     }
 
     @Transactional(readOnly = true, isolation = org.springframework.transaction.annotation.Isolation.REPEATABLE_READ)
@@ -302,7 +339,7 @@ public class AnalyticsService {
         validateMonth(year,month);
         Instant start=getMonthStart(YearMonth.of(year,month));
         Instant end=getMonthStart(YearMonth.of(year,month).plusMonths(1));
-        CashTotals matchedCash=reimbursementCash(userId,start,end);
+        ReimbursementCash matchedCash=reimbursementCash(userId,start,end);
         CashTotals interestCash=loanInterest(userId,start,end);
         var summary = getMonthlySummary(userId, year, month);
         var income = summary.getTotalIncome();
@@ -320,8 +357,8 @@ public class AnalyticsService {
         return new MonthlyReport(year, month, money(income), money(summary.getTotalExpenses()),
                 money(summary.getTotalRefunds()), money(summary.getNetExpenses()), money(savings), rate,
                 categoryLines, merchantLines, trend,
-                personalCost(userId,start,end,summary.getTotalExpenses(),matchedCash.paid()),
-                new ReimbursementCash(money(matchedCash.received()),money(matchedCash.paid())),
+                personalCost(userId,start,end,summary.getTotalExpenses(),new BigDecimal(matchedCash.paid())),
+                matchedCash,
                 new LoanInterest(money(interestCash.received()),money(interestCash.paid())));
     }
 

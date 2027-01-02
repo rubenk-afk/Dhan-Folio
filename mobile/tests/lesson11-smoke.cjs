@@ -286,6 +286,11 @@ async function main() {
     {categoryId:mealCategory,expectedRevision:mealBefore.revision},409);
   assert.equal((await request('transactions/'+meal)).categoryId,mealCategory);
   assert.equal((await mealBudget()).exactSpent,'60.00');
+  const cashReport=async()=>await request('analytics/report?year='+monthKey.slice(0,4)+'&month='+monthKey.slice(5,7));
+  const categorizedCash=(await cashReport()).reimbursements;
+  assert.equal(categorizedCash.received,'25.00');
+  assert.equal(categorizedCash.receivedByCategory.find(row=>row.name==='Fictional meals').amount,'25.00');
+  assert.equal(categorizedCash.unallocatedReceived,'0.00');
   const linkedBefore=await request('transactions/'+meal);
   await request('transactions/'+meal,'PATCH',{expectedRevision:linkedBefore.revision,
     description:'Reviewed fictional shared meal',merchant:'Fictional merchant',note:'Reviewed details'},204);
@@ -303,6 +308,10 @@ async function main() {
   assert.equal((await request('accounts')).find(account => account.id === bank.id).exactBalance, beforeAllocation);
   await request(groupPath+'/expenses','POST',{title:'Fictional second bill',amount:'10.00',
     splitMode:'EQUAL',participants:[{friendId:null},{friendId:friend}]},201);
+  const uncertainCash=(await cashReport()).reimbursements;
+  assert.equal(uncertainCash.received,'15.00');
+  assert.deepEqual(uncertainCash.receivedByCategory,[]);
+  assert.equal(uncertainCash.unallocatedReceived,'15.00');
   const upiDue=await repayment('5.00');
   const capture=await request('upi/captures','POST',{clientEventId:randomUUID(),direction:'CREDIT',
     amount:'5.00',counterparty:'Fictional roommate',sourcePackage:'fictional.upi',

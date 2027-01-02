@@ -40,6 +40,14 @@ export default function MonthlyReport({token,currency,hidden,run,busy,close,back
         <Text style={s.section}>Matched group repayments</Text>
         <Text style={s.muted}>These are already included in cash income or spending above. Matching an existing entry never moves money again. A payment to a friend is excluded from your personal cost because the bill already records your share.</Text>
         {[['Received','received'],['Paid','paid']].map(([label,key])=><View key={key} style={[s.item,spread]}><Text style={s.title}>{label}</Text><Text>{money(report.reimbursements[key])}</Text></View>)}
+        {report.reimbursements.receivedByCategory && <>
+          <Text style={s.muted}>Cash-month repayment categories are informational. A group is categorized only when all its active bills share one category. These amounts are already in cash flow and do not add to category budgets or personal cost.</Text>
+          {[['Received by category','receivedByCategory'],['Paid by category','paidByCategory']].map(([label,key])=><View key={key}>
+            <Text style={s.field}>{label}</Text>
+            {report.reimbursements[key].map((item,index)=><View key={key+index} style={[s.item,spread]}><Text style={s.title}>{item.name}</Text><Text>{money(item.amount)}</Text></View>)}
+          </View>)}
+          {[['Received · unallocated','unallocatedReceived'],['Paid · unallocated','unallocatedPaid']].map(([label,key])=><View key={key} style={[s.item,spread]}><Text style={s.title}>{label}</Text><Text>{money(report.reimbursements[key])}</Text></View>)}
+        </>}
       </>}
       {report.loanInterest && <>
         <Text style={s.section}>Recorded loan interest</Text>
