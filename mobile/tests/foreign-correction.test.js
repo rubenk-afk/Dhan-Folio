@@ -16,3 +16,9 @@ test('review rejects guessed rates, mismatched reporting amounts, dates and acco
     {conversionDate:'2026-12-30'},{conversionDate:'2026-02-30'},{accountId:2}])
     assert.throws(()=>reviewForeignCorrection(txn,accounts,'INR',{...valid,...changed}));
 });
+test('review accepts the dashboard string account ID for the same numeric form selection',()=>{
+  const quote=reviewForeignCorrection(txn,[{id:'1',currency:'USD',type:'BANK'}],'INR',
+    {accountId:1,nativeAmount:'3.00',amount:'1.00',ledgerPerNative:'0.333333333333',
+      conversionDate:'2026-12-29'});
+  assert.equal(String(quote.accountId),'1');
+});

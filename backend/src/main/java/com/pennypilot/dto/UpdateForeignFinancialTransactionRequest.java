@@ -7,7 +7,7 @@ import java.math.BigDecimal;
 import java.time.LocalDate;
 import java.util.UUID;
 
-/** Reviewed, online-only native and ledger correction for one manual foreign cash entry. */
+/** Reviewed native and ledger correction, also used by the durable offline sync queue. */
 public record UpdateForeignFinancialTransactionRequest(
         @NotNull Long expectedRevision,
         @NotNull Long accountId,

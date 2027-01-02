@@ -1,6 +1,6 @@
 // Network calls use the existing transaction API. Every queued payload is immutable.
 const validExpiry=value=>Number.isFinite(Date.parse(value)) && Date.parse(value)>Date.now();
-const {ledgerFromNative}=require('./foreignCorrection');
+const {ledgerFromNative,reviewForeignCorrection}=require('./foreignCorrection');
 function foreignSnapshot(payload,accounts,ledgerCurrency){
   if(!payload.nativeAmount)return null;
   const id=payload.type==='EXPENSE'?payload.sourceAccountId:payload.destinationAccountId;
@@ -93,7 +93,7 @@ class OfflineLedger {
     return this.exclusive(async () => {
       const state=await this.verifiedState(owner);
       const {kind,id,payload}=mutation;
-      if(!['edit','trash','restore'].includes(kind) || !Number.isSafeInteger(Number(id)) || Number(id)<=0 ||
+      if(!['edit','foreign-edit','trash','restore'].includes(kind) || !Number.isSafeInteger(Number(id)) || Number(id)<=0 ||
           !payload?.clientOperationId || !Number.isSafeInteger(payload.expectedRevision) || payload.expectedRevision<0)
         throw Error('Invalid offline correction.');
       const key=String(payload.clientOperationId);
@@ -122,6 +122,18 @@ class OfflineLedger {
           throw Error('Reconnect and review the original foreign account before saving.');
         foreign={accountId,currency:record.nativeCurrency,nativeAmount:record.exactNativeAmount||String(record.nativeAmount),
           amount:record.exactAmount||String(record.amount)};
+        if(kind==='foreign-edit'){
+          const quote=reviewForeignCorrection(record,state.dashboard.accounts,state.profile.currency,payload);
+          if(String(quote.accountId)!==String(payload.accountId) || quote.nativeAmount!==payload.nativeAmount ||
+              quote.amount!==payload.amount || quote.ledgerPerNative!==payload.ledgerPerNative ||
+              quote.conversionDate!==payload.conversionDate)
+            throw Error('Foreign correction changed after review. Review the exact amounts again.');
+          foreign={...foreign,targetAccountId:quote.accountId,
+            originalRate:String(record.ledgerPerNative),originalRateDate:record.conversionDate,
+            occurredAt:record.occurredAt,categoryId:record.categoryId??null};
+        }
+      }else if(kind==='foreign-edit'){
+        throw Error('Only an unlinked manual foreign income or expense can use this correction.');
       }
       if(kind==='edit' && (!/^(?:0|[1-9]\d{0,16})(?:\.\d{1,2})?$/.test(String(payload.amount)) ||
           Number(payload.amount)<=0 || !String(payload.description||'').trim()))
@@ -157,13 +169,31 @@ class OfflineLedger {
           else {
             if(entry.foreign){
               const accounts=await this.api.request('accounts',session);
-              const account=accounts.find(row=>String(row.id)===String(entry.foreign.accountId));
-              if(!account || account.archived || account.currency!==entry.foreign.currency)
+              const oldAccount=accounts.find(row=>String(row.id)===String(entry.foreign.accountId));
+              const target=entry.kind==='foreign-edit'?accounts.find(row=>String(row.id)===String(entry.foreign.targetAccountId)):oldAccount;
+              if(!oldAccount || oldAccount.archived || oldAccount.currency!==entry.foreign.currency ||
+                  !target || target.archived || target.currency!==entry.foreign.currency)
                 throw Object.assign(Error('Foreign account changed; review this queued operation online.'),{status:409});
+              if(entry.kind==='foreign-edit'){
+                const current=await this.api.request('transactions/'+entry.id,session);
+                const originalAccount=current.type==='EXPENSE'?current.sourceAccountId:current.destinationAccountId;
+                if(current.revision===entry.payload.expectedRevision &&
+                    (String(originalAccount)!==String(entry.foreign.accountId) ||
+                     current.nativeCurrency!==entry.foreign.currency ||
+                     String(current.exactNativeAmount||current.nativeAmount)!==entry.foreign.nativeAmount ||
+                     String(current.exactAmount||current.amount)!==entry.foreign.amount ||
+                     String(current.ledgerPerNative)!==entry.foreign.originalRate ||
+                     current.conversionDate!==entry.foreign.originalRateDate ||
+                     current.occurredAt!==entry.foreign.occurredAt ||
+                     (current.categoryId??null)!==entry.foreign.categoryId ||
+                     current.paymentSource!=='MANUAL'))
+                  throw Object.assign(Error('Original foreign transaction changed; review it online.'),{status:409});
+              }
             }
             const path='transactions/'+entry.id;
-            await this.api.request(entry.kind==='edit'?path+'/financial':entry.kind==='restore'?path+'/restore':path,
-              session,entry.payload,entry.kind==='edit'?'PATCH':entry.kind==='trash'?'DELETE':'POST');
+            await this.api.request(entry.kind==='edit'?path+'/financial':entry.kind==='foreign-edit'?path+'/foreign-financial':
+                entry.kind==='restore'?path+'/restore':path,
+              session,entry.payload,['edit','foreign-edit'].includes(entry.kind)?'PATCH':entry.kind==='trash'?'DELETE':'POST');
           }
         } catch (error) {
           if (error.status >= 400 && error.status < 500 && error.status !== 401 && error.status !== 429) {

@@ -21,7 +21,7 @@ function kolkataDate(instant){
 function reviewForeignCorrection(txn,accounts,ledgerCurrency,form){
   if(!txn?.nativeAmount || txn.paymentSource!=='MANUAL' || !['EXPENSE','INCOME'].includes(txn.type))
     throw Error('Choose an active manual foreign income or expense.');
-  const account=accounts.find(item=>item.id===form.accountId && !item.archived && item.type!=='CREDIT_CARD');
+  const account=accounts.find(item=>String(item.id)===String(form.accountId) && !item.archived && item.type!=='CREDIT_CARD');
   if(!account || account.currency!==txn.nativeCurrency || account.currency===ledgerCurrency)
     throw Error('Choose an active account in the original foreign currency.');
   const calculated=ledgerFromNative(form.nativeAmount,form.ledgerPerNative);

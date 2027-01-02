@@ -514,7 +514,7 @@ export default function Connected({practice}) {
           (selectedEntryAccount?.currency||currency))} value={form.value} placeholder="0.00" editable={editable}
           keyboardType="decimal-pad" maxLength={20} onChangeText={value=>update({value})}/>
         {foreignEntry && <>
-          <Text style={s.muted}>Foreign entries save on this device with an exact manual conversion snapshot, then sync when connected. Reports and category budgets use the ledger amount; the account changes by the native amount. Refunds and financial corrections remain online review actions.</Text>
+          <Text style={s.muted}>Foreign entries save on this device with an exact manual conversion snapshot, then sync when connected. Reports and category budgets use the ledger amount; the account changes by the native amount. Refunds remain online review actions.</Text>
           <Field label={'Ledger amount · '+currency} value={form.ledgerValue} placeholder="0.00" editable={editable}
             keyboardType="decimal-pad" maxLength={20} onChangeText={ledgerValue=>update({ledgerValue})}/>
           <Field label={currency+' per 1 foreign unit'} value={form.ledgerPerNative} placeholder="0.00" editable={editable}
@@ -541,9 +541,12 @@ export default function Connected({practice}) {
         {cache.pending.map(entry=>{const entryKey=entry.payload.clientRequestId||entry.payload.clientOperationId;
           const original=entry.kind && [...(cache.transactions||[]),...(cache.trash||[])].find(row=>row.id===entry.id);
           return <View key={entryKey} style={s.item}>
-          <Text style={s.title}>{entry.kind?`${entry.kind==='edit'?'Edit':entry.kind==='trash'?'Trash':'Restore'} · ${original?.description||'Transaction #'+entry.id}`:
+          <Text style={s.title}>{entry.kind?`${['edit','foreign-edit'].includes(entry.kind)?'Edit':entry.kind==='trash'?'Trash':'Restore'} · ${original?.description||'Transaction #'+entry.id}`:
             entry.payload.description+' · '+(hidden?'••••':currency+' '+entry.payload.amount)}</Text>
-          {!!entry.foreign&&<Text style={s.muted}>{hidden?'Native amount hidden':entry.kind?
+          {!!entry.foreign&&<Text style={s.muted}>{hidden?'Native amount hidden':entry.kind==='foreign-edit'?
+            'Original '+entry.foreign.currency+' '+entry.foreign.nativeAmount+' → '+entry.payload.nativeAmount+
+            ' · reporting '+currency+' '+entry.foreign.amount+' → '+entry.payload.amount+
+            ' · manual rate '+entry.payload.ledgerPerNative+' dated '+entry.payload.conversionDate:entry.kind?
             'Original '+entry.foreign.currency+' '+entry.foreign.nativeAmount+' · reporting '+currency+' '+entry.foreign.amount:
             entry.foreign.currency+' '+entry.payload.nativeAmount+' · reporting '+currency+' '+entry.payload.amount+
             ' · manual rate '+entry.payload.ledgerPerNative+' dated '+entry.payload.conversionDate}</Text>}

@@ -11,7 +11,8 @@ function fixture(options={}){
   let row={id:7,revision:0,type:options.type||'EXPENSE',amount:10,exactAmount:'10.00',description:'Groceries',
     sourceAccountId:options.type==='INCOME'?null:1,destinationAccountId:options.type==='INCOME'?1:null,paymentSource:'MANUAL',
     ...(options.foreign?{nativeAmount:2,exactNativeAmount:'2.00',nativeCurrency:'USD',amount:80.25,
-      exactAmount:'80.25'}:{})};
+      exactAmount:'80.25',ledgerPerNative:'40.125',conversionDate:'2026-12-15',
+      occurredAt:'2026-12-16T10:00:00Z'}:{})};
   let trash=null,lastKey=null,lastBody=null,calls=0;
   const failure=(status,message)=>Object.assign(Error(message),{status});
   const api={
@@ -33,6 +34,12 @@ function fixture(options={}){
         balance+=Number(row.nativeAmount||row.amount)-Number(payload.amount);
         row={...row,revision:row.revision+1,amount:Number(payload.amount),exactAmount:payload.amount,
           description:payload.description,sourceAccountId:payload.sourceAccountId};
+      }else if(path.endsWith('/foreign-financial')){
+        if(!row || row.revision!==payload.expectedRevision)throw failure(409,'Changed on another device');
+        balance+=(row.type==='INCOME'?1:-1)*(Number(payload.nativeAmount)-Number(row.nativeAmount));
+        row={...row,revision:row.revision+1,nativeAmount:Number(payload.nativeAmount),
+          exactNativeAmount:payload.nativeAmount,amount:Number(payload.amount),exactAmount:payload.amount,
+          ledgerPerNative:payload.ledgerPerNative,conversionDate:payload.conversionDate};
       }else if(method==='DELETE'){
         if(!row || row.revision!==payload.expectedRevision)throw failure(409,'Changed on another device');
         balance+=(row.type==='INCOME'?-1:1)*Number(row.nativeAmount||row.amount);
@@ -47,7 +54,7 @@ function fixture(options={}){
       return null;
     },
     async dashboard(){if(!online)throw failure(0,'Offline');return {total:String(balance),
-      accounts:[{id:1,currency:accountCurrency,type:'BANK',archived:false}],recent:[]};},
+      accounts:[{id:'1',currency:accountCurrency,type:'BANK',archived:false}],recent:[]};},
     async record(){throw Error('Not used');}
   };
   let chain=Promise.resolve();
@@ -64,6 +71,9 @@ const edit=(revision=0,key='edit-1')=>({kind:'edit',id:7,payload:{expectedRevisi
   destinationAccountId:null,occurredAt:null,merchant:null,note:null}});
 const trash=revision=>({kind:'trash',id:7,payload:{expectedRevision:revision,clientOperationId:'trash-1'}});
 const restore=revision=>({kind:'restore',id:7,payload:{expectedRevision:revision,clientOperationId:'restore-1'}});
+const foreignEdit=(revision=0,key='fx-edit-1')=>({kind:'foreign-edit',id:7,payload:{expectedRevision:revision,
+  clientOperationId:key,accountId:1,nativeAmount:'3.00',amount:'120.38',
+  ledgerPerNative:'40.125',conversionDate:'2026-12-15'}});
 
 test('offline edit survives restart and lost reply without a second debit',async()=>{
   const f=fixture(),session={sessionId:'session'},ledger=f.make();await ledger.connect(session);
@@ -155,4 +165,32 @@ test('foreign queued operations block changed account currency and linked entrie
   assert.equal(result.pending[0].status,'blocked');assert.equal(result.pending[0].code,409);
   assert.equal(fresh.get().balance,90);
   await assert.rejects(queued.resolve(1,'trash-1',false),/new change/);
+});
+
+test('reviewed foreign edit survives restart and lost reply without duplicate native debit',async()=>{
+  const f=fixture({foreign:true}),session={sessionId:'session'},ledger=f.make();await ledger.connect(session);
+  f.online(false);await ledger.enqueueMutation(1,foreignEdit());
+  assert.equal((await f.make().offline()).state.pending[0].foreign.nativeAmount,'2.00');
+  f.online(true);f.lose();await assert.rejects(f.make().sync(1,session),{status:0});
+  assert.equal(f.get().balance,89);
+  const saved=await f.make().sync(1,session);
+  assert.equal(saved.pending.length,0);assert.equal(f.get().balance,89);
+  assert.equal(saved.transactions[0].exactAmount,'120.38');
+  assert.equal(f.get().calls,2);
+});
+
+test('foreign edit rejects invalid rate, changed currency and stale revision',async()=>{
+  const f=fixture({foreign:true}),session={sessionId:'session'},ledger=f.make();await ledger.connect(session);
+  await assert.rejects(ledger.enqueueMutation(1,{...foreignEdit(),payload:{...foreignEdit().payload,
+    amount:'120.39'}}),/reporting amount/);
+  await assert.rejects(ledger.enqueueMutation(1,{...foreignEdit(),payload:{...foreignEdit().payload,
+    conversionDate:'2027-01-01'}}),/rate date/);
+  await ledger.enqueueMutation(1,foreignEdit());f.changeCurrency('EUR');
+  let result=await ledger.sync(1,session);
+  assert.equal(result.pending[0].code,409);assert.equal(f.get().balance,90);
+  await ledger.resolve(1,'fx-edit-1',true);
+  f.changeCurrency('USD');await ledger.connect(session);
+  await ledger.enqueueMutation(1,foreignEdit(0,'fx-edit-2'));f.changeServer();
+  result=await ledger.sync(1,session);
+  assert.equal(result.pending[0].code,409);assert.equal(f.get().balance,90);
 });

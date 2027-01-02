@@ -252,6 +252,27 @@ async function main() {
     payload:{expectedRevision:trashedForeign.revision,clientOperationId:randomUUID()}});
   await new OfflineLedger(offlineStorage,offlineApi,action=>action()).sync(ownerId,{sessionId:currentSession.id});
   assert.equal((await request('accounts')).find(account=>account.id===usdSecond).exactBalance,'2.00');
+  const usdOffline=(await request('accounts','POST',
+    {name:'Fictional USD offline correction',type:'BANK',currency:'USD',initialBalance:'10.00'},201)).id;
+  const offlineEditable=(await request('transactions','POST',{
+    type:'EXPENSE',amount:'160.50',nativeAmount:'2.00',ledgerPerNative:'80.25',
+    conversionDate:date,occurredAt:new Date().toISOString(),paymentSource:'MANUAL',
+    description:'Fictional offline correction',sourceAccountId:usdOffline,clientRequestId:randomUUID(),
+  },201)).id;
+  await offlineLedger.connect({sessionId:currentSession.id});
+  const offlineEdit={kind:'foreign-edit',id:offlineEditable,payload:{
+    expectedRevision:(await request('transactions/'+offlineEditable)).revision,
+    clientOperationId:randomUUID(),accountId:usdOffline,nativeAmount:'3.00',amount:'240.75',
+    ledgerPerNative:'80.25',conversionDate:date}};
+  await offlineLedger.enqueueMutation(ownerId,offlineEdit);
+  assert.equal((await offlineLedger.read(ownerId)).pending[0].foreign.nativeAmount,'2.00');
+  loseMutationReply=true;
+  await assert.rejects(new OfflineLedger(offlineStorage,offlineApi,action=>action())
+    .sync(ownerId,{sessionId:currentSession.id}),{status:0});
+  assert.equal((await request('accounts')).find(account=>account.id===usdOffline).exactBalance,'7.00');
+  await new OfflineLedger(offlineStorage,offlineApi,action=>action()).sync(ownerId,{sessionId:currentSession.id});
+  assert.equal((await request('transactions/'+offlineEditable)).exactAmount,'240.75');
+  assert.equal((await request('accounts')).find(account=>account.id===usdOffline).exactBalance,'7.00');
   const foreignExpense = (await request('transactions', 'POST', {
     type: 'EXPENSE', amount: '1.00', nativeAmount: '3.00', ledgerPerNative: '0.333333333333',
     conversionDate: date, occurredAt: new Date().toISOString(), paymentSource: 'MANUAL',
@@ -366,7 +387,7 @@ async function main() {
   assert.equal(backupPreview.restoreAvailable,false,'Nonempty fictional account must not be overwritten');
   await request('auth/logout', 'POST', {}, 204);
   await request('accounts', 'GET', undefined, 401);
-  console.log('Lesson 11 local fixture passed: email, onboarding, recurring and loan corrections, statement review, queued foreign expense and income, offline foreign trash/restore replay, foreign correction and refund, group allocation, UPI cash match and encrypted backup preview.');
+  console.log('Lesson 11 local fixture passed: email, onboarding, recurring and loan corrections, statement review, queued foreign expense and income, offline foreign correction and trash/restore replay, foreign refund, group allocation, UPI cash match and encrypted backup preview.');
 }
 
 main().catch(error => { console.error(error.message); process.exitCode = 1; });
