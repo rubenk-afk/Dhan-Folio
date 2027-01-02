@@ -543,9 +543,10 @@ export default function Connected({practice}) {
           return <View key={entryKey} style={s.item}>
           <Text style={s.title}>{entry.kind?`${entry.kind==='edit'?'Edit':entry.kind==='trash'?'Trash':'Restore'} · ${original?.description||'Transaction #'+entry.id}`:
             entry.payload.description+' · '+(hidden?'••••':currency+' '+entry.payload.amount)}</Text>
-          {!!entry.foreign&&<Text style={s.muted}>{hidden?'Native amount hidden':entry.foreign.currency+' '+entry.payload.nativeAmount+
-            ' · reporting '+currency+' '+entry.payload.amount+' · manual rate '+entry.payload.ledgerPerNative+
-            ' dated '+entry.payload.conversionDate}</Text>}
+          {!!entry.foreign&&<Text style={s.muted}>{hidden?'Native amount hidden':entry.kind?
+            'Original '+entry.foreign.currency+' '+entry.foreign.nativeAmount+' · reporting '+currency+' '+entry.foreign.amount:
+            entry.foreign.currency+' '+entry.payload.nativeAmount+' · reporting '+currency+' '+entry.payload.amount+
+            ' · manual rate '+entry.payload.ledgerPerNative+' dated '+entry.payload.conversionDate}</Text>}
           <Text style={s.muted}>{entry.kind?'Revision '+entry.payload.expectedRevision:entry.payload.type} · {entry.status==='blocked'?'Needs review · '+entry.error:'Waiting for server confirmation'}</Text>
           {entry.latest && <Text style={s.muted}>Server now shows revision {entry.latest.revision} · {entry.latest.description} · {hidden?'••••':currency+' '+entry.latest.amount}. Remove this queued change, refresh and make a new edit if still needed.</Text>}
           {entry.status==='blocked' && <>

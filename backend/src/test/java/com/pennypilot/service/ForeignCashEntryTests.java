@@ -242,6 +242,9 @@ class ForeignCashEntryTests extends MySqlIntegrationTest {
         assertEquals("USD",trashed.nativeCurrency());
         assertEquals("160.50",trashed.exactAmount());
         assertEquals("2.00",trashed.exactNativeAmount());
+        assertEquals(usd.getId(),trashed.sourceAccountId());
+        assertNull(trashed.destinationAccountId());
+        assertEquals("MANUAL",trashed.paymentSource());
         var restore=new TransactionMutationRequest(trashed.revision(),UUID.randomUUID());
         transactions.restore(owner.getId(),id,restore);transactions.restore(owner.getId(),id,restore);balance(usd,"8.00");
         var snapshot=exports.export(owner.getId());assertEquals(16,snapshot.get("version"));

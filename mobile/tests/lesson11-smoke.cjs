@@ -199,7 +199,12 @@ async function main() {
   const stored=new Map();
   const offlineStorage={read:async key=>structuredClone(stored.get(key)||null),
     write:async(key,value)=>stored.set(key,structuredClone(value)),erase:async key=>stored.delete(key)};
-  const offlineApi={request:async path=>request(path),dashboard:async()=>request('dashboard'),
+  let loseMutationReply=false;
+  const offlineApi={request:async(path,_session,payload,method)=>{
+    const result=await request(path,method||'GET',payload,method?204:200);
+    if(method && loseMutationReply){loseMutationReply=false;throw Object.assign(Error('Fictional lost reply'),{status:0});}
+    return result;
+  },dashboard:async()=>request('dashboard'),
     record:async(_session,body)=>request('transactions','POST',body,201)};
   const offlineLedger=new OfflineLedger(offlineStorage,offlineApi,action=>action());
   const currentSession=(await request('profile/sessions'))[0];
@@ -229,6 +234,23 @@ async function main() {
     {...foreignCorrection,clientOperationId:randomUUID()},409);
   assert.equal((await request('transactions/'+corrected)).exactAmount,'240.75');
   assert.equal((await request('accounts')).find(account=>account.id===usd).exactBalance,'10.00');
+  assert.equal((await request('accounts')).find(account=>account.id===usdSecond).exactBalance,'2.00');
+  await offlineLedger.connect({sessionId:currentSession.id});
+  const correctedRevision=(await request('transactions/'+corrected)).revision;
+  await offlineLedger.enqueueMutation(ownerId,{kind:'trash',id:corrected,
+    payload:{expectedRevision:correctedRevision,clientOperationId:randomUUID()}});
+  assert.equal((await offlineLedger.read(ownerId)).pending[0].foreign.nativeAmount,'3.00');
+  loseMutationReply=true;
+  await assert.rejects(new OfflineLedger(offlineStorage,offlineApi,action=>action())
+    .sync(ownerId,{sessionId:currentSession.id}),{status:0});
+  assert.equal((await request('accounts')).find(account=>account.id===usdSecond).exactBalance,'5.00');
+  await new OfflineLedger(offlineStorage,offlineApi,action=>action()).sync(ownerId,{sessionId:currentSession.id});
+  const trashedForeign=(await request('transactions/trash')).find(row=>row.id===corrected);
+  assert.equal(trashedForeign.sourceAccountId,usdSecond);
+  assert.equal(trashedForeign.exactNativeAmount,'3.00');
+  await offlineLedger.enqueueMutation(ownerId,{kind:'restore',id:corrected,
+    payload:{expectedRevision:trashedForeign.revision,clientOperationId:randomUUID()}});
+  await new OfflineLedger(offlineStorage,offlineApi,action=>action()).sync(ownerId,{sessionId:currentSession.id});
   assert.equal((await request('accounts')).find(account=>account.id===usdSecond).exactBalance,'2.00');
   const foreignExpense = (await request('transactions', 'POST', {
     type: 'EXPENSE', amount: '1.00', nativeAmount: '3.00', ledgerPerNative: '0.333333333333',
@@ -344,7 +366,7 @@ async function main() {
   assert.equal(backupPreview.restoreAvailable,false,'Nonempty fictional account must not be overwritten');
   await request('auth/logout', 'POST', {}, 204);
   await request('accounts', 'GET', undefined, 401);
-  console.log('Lesson 11 local fixture passed: email, onboarding, recurring and loan corrections, statement review, queued foreign expense and income, foreign correction and refund, group allocation, UPI cash match and encrypted backup preview.');
+  console.log('Lesson 11 local fixture passed: email, onboarding, recurring and loan corrections, statement review, queued foreign expense and income, offline foreign trash/restore replay, foreign correction and refund, group allocation, UPI cash match and encrypted backup preview.');
 }
 
 main().catch(error => { console.error(error.message); process.exitCode = 1; });

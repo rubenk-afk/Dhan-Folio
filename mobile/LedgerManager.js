@@ -66,8 +66,10 @@ export default function LedgerManager({initial,token,currency,hidden,run,busy,cl
       throw Error('Resolve the earlier saved change to this transaction before editing it again.');
     try {await request(path,token,payload,method);}
     catch(e) {
-      if(draft.nativeAmount && (e.status===0 || e.status>=500))
-        throw Error('Foreign transaction change is unconfirmed. Reconnect and refresh before retrying; it is not queued offline.');
+      if(draft.nativeAmount && kind==='edit' && (e.status===0 || e.status>=500))
+        throw Error('Foreign amount and rate changes need online review. Reconnect and refresh before retrying.');
+      if(draft.nativeAmount && e.status>=500)
+        throw Error('Foreign transaction change is unconfirmed. Reconnect and refresh before retrying.');
       if(!offlineLedger || !offlineCache || (e.status!==0 && e.status<500)) throw e;
       const state=await offlineLedger.enqueueMutation(offlineCache.owner,{kind,id:draft.id,payload});
       onOfflineChange(state);
@@ -207,7 +209,7 @@ export default function LedgerManager({initial,token,currency,hidden,run,busy,cl
       <Action label="Back to list" disabled={busy} go={()=>setDraft(null)}/>
     </> : draft ? <>
       <Text style={s.muted}>{draft.type} · {money(accounts?draft.exactBalance:draft.exactAmount,accounts?draft.currency:currency)}</Text>
-      {!!draft.nativeAmount&&<Text style={s.muted}>Native amount · {money(draft.exactNativeAmount||draft.nativeAmount,draft.nativeCurrency)} · manual rate {draft.ledgerPerNative} dated {draft.conversionDate}. Eligible unlinked manual entries can use a reviewed online financial correction.</Text>}
+      {!!draft.nativeAmount&&<Text style={s.muted}>Native amount · {money(draft.exactNativeAmount||draft.nativeAmount,draft.nativeCurrency)} · manual rate {draft.ledgerPerNative} dated {draft.conversionDate}. Eligible unlinked manual entries can use an online financial correction. Trash and restore can queue offline; confirmed balances update only after sync.</Text>}
       {accounts && archived ? <Action label="Restore account" disabled={busy} go={()=>run(async()=>{
         await request('accounts/'+draft.id+'/restore',token,{});await load(false);
       })}/> : <>

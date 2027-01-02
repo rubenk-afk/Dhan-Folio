@@ -99,7 +99,7 @@ class OfflineLedger {
       const key=String(payload.clientOperationId);
       const saved=state.pending.find(row=>row.payload.clientOperationId===key);
       if(saved) {
-        if(JSON.stringify(saved)!==JSON.stringify({kind,id,payload,status:'queued'}))
+        if(saved.kind!==kind || String(saved.id)!==String(id) || JSON.stringify(saved.payload)!==JSON.stringify(payload))
           throw Error('This operation ID already has saved details.');
         return state;
       }
@@ -109,12 +109,24 @@ class OfflineLedger {
       const record=(kind==='restore'?state.trash:state.transactions)?.find(row=>String(row.id)===String(id));
       if(!record || record.revision!==payload.expectedRevision)
         throw Error('This transaction is not in the saved snapshot. Reconnect and review it first.');
-      if(kind!=='restore' && record.paymentSource!=='MANUAL')
+      if(record.paymentSource!=='MANUAL')
         throw Error('Only ordinary manual transactions can be corrected offline.');
+      let foreign=null;
+      if(record.nativeAmount){
+        if(kind==='edit' || !['EXPENSE','INCOME'].includes(record.type) || !record.nativeCurrency ||
+            record.nativeCurrency===state.profile.currency)
+          throw Error('Foreign amount and rate changes need online review.');
+        const accountId=record.type==='EXPENSE'?record.sourceAccountId:record.destinationAccountId;
+        const account=state.dashboard.accounts.find(row=>String(row.id)===String(accountId));
+        if(!account || account.archived || account.type==='CREDIT_CARD' || account.currency!==record.nativeCurrency)
+          throw Error('Reconnect and review the original foreign account before saving.');
+        foreign={accountId,currency:record.nativeCurrency,nativeAmount:record.exactNativeAmount||String(record.nativeAmount),
+          amount:record.exactAmount||String(record.amount)};
+      }
       if(kind==='edit' && (!/^(?:0|[1-9]\d{0,16})(?:\.\d{1,2})?$/.test(String(payload.amount)) ||
           Number(payload.amount)<=0 || !String(payload.description||'').trim()))
         throw Error('Enter a positive amount and description before saving.');
-      const entry=JSON.parse(JSON.stringify({kind,id,payload,status:'queued'}));
+      const entry=JSON.parse(JSON.stringify({kind,id,payload,...(foreign?{foreign}:{}),status:'queued'}));
       const next={...state,pending:[...state.pending,entry]};
       await this.storage.write(this.key(owner),next);
       return next;
@@ -143,6 +155,12 @@ class OfflineLedger {
             await this.api.record(session,entry.payload);
           }
           else {
+            if(entry.foreign){
+              const accounts=await this.api.request('accounts',session);
+              const account=accounts.find(row=>String(row.id)===String(entry.foreign.accountId));
+              if(!account || account.archived || account.currency!==entry.foreign.currency)
+                throw Object.assign(Error('Foreign account changed; review this queued operation online.'),{status:409});
+            }
             const path='transactions/'+entry.id;
             await this.api.request(entry.kind==='edit'?path+'/financial':entry.kind==='restore'?path+'/restore':path,
               session,entry.payload,entry.kind==='edit'?'PATCH':entry.kind==='trash'?'DELETE':'POST');

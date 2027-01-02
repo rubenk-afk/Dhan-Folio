@@ -471,7 +471,8 @@ public class TransactionService {
     public List<com.pennypilot.dto.TrashedTransactionResponse> getTrash(Long userId) {
         @SuppressWarnings("unchecked")
         List<Object[]> rows=entityManager.createNativeQuery("""
-                SELECT id,description,type,amount,native_amount,native_currency,deleted_at,revision FROM transactions
+                SELECT id,description,type,amount,native_amount,native_currency,deleted_at,revision,
+                       source_account_id,destination_account_id,payment_source FROM transactions
                 WHERE user_id=:owner AND deleted_at IS NOT NULL
                   AND deleted_at >= :cutoff ORDER BY deleted_at DESC,id DESC
                 """).setParameter("owner",userId)
@@ -483,7 +484,8 @@ public class TransactionService {
                 ((BigDecimal)row[3]).setScale(2).toPlainString(),
                 row[4]==null?null:((BigDecimal)row[4]).setScale(2).toPlainString(),
                 ((java.time.LocalDateTime)row[6]).toInstant(java.time.ZoneOffset.UTC),
-                ((Number)row[7]).longValue())).toList();
+                ((Number)row[7]).longValue(),row[8]==null?null:((Number)row[8]).longValue(),
+                row[9]==null?null:((Number)row[9]).longValue(),(String)row[10])).toList();
     }
 
     @Transactional
